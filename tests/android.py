@@ -245,10 +245,12 @@ def sync():
         print("    log:", adb("logcat -d -s yeet:*").replace("\n", " | ")[-700:])
         time.sleep(.5); shot("6-after-copy")
         # A copy that nothing on screen announces, caught when leaving the app.
-        adb("input text second"); time.sleep(.5); adb("input keycombination 113 29"); time.sleep(.5); adb("input keycombination 113 31"); time.sleep(2.5)
+        mark = time.time(); adb("input text second"); time.sleep(.5); adb("input keycombination 113 29"); time.sleep(.5); adb("input keycombination 113 31"); time.sleep(2.5)
+        print("    texts that came over since:", [e["body"].get("text") for e in list(h.seen) if e["at"] > mark and (e.get("body") or {}).get("k") == "clip"])
         early = h.body("clip", 0, t0, kind="text", text="second") is not None
         t1 = time.time(); adb("input keyevent 3")
         e = h.got(lambda e: "second" in ((e.get("body") or {}).get("text") or ""), 15, t0)
+        print("    and by the end:", [ev["body"].get("text") for ev in list(h.seen) if ev["at"] > mark and (ev.get("body") or {}).get("k") == "clip"])
         check("a copy without any label is caught when switching apps", e, ("caught at once" if early else f"{e['at'] - t1:.1f} s after leaving the app") if e else adb("logcat -d -s yeet:*")[-400:])
         # An authenticator marks its codes as private. They stay here, and the phone says so, until that is switched on.
         sh("push", "copy.dex", "/data/local/tmp/copy.dex")
