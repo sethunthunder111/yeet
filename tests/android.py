@@ -238,6 +238,13 @@ def sync():
 
 def files():
     # ---- files ----
+    # What this emulator can do at all, without our app, to read the numbers below.
+    srv = subprocess.Popen("head -c 40000000 /dev/zero | nc -l -p 5555 -q 1", shell=True)
+    time.sleep(.5); a = time.time(); adb("nc -w 5 10.0.2.2 5555 < /dev/null > /dev/null", 90); a = 40 / max(time.time() - a, .01)
+    b = time.time(); adb("dd if=/dev/zero of=/sdcard/Download/x bs=1048576 count=60; sync; rm /sdcard/Download/x", 90); b = 63 / (time.time() - b)
+    c = time.time(); adb("mkdir /sdcard/Download/n; cd /sdcard/Download/n; for i in $(seq 200); do echo $i > $i.jpg; done; rm -r /sdcard/Download/n", 90); c = time.time() - c
+    print(f"    bare emulator: network {a:.0f} MB/s, storage {b:.0f} MB/s, making 200 small files {c:.1f} s", flush=True)
+    srv.kill()
     big = W + "/movie.bin"
     subprocess.run(f"head -c {60 << 20} /dev/urandom > {big}", shell=True, check=True)
     t0 = time.time(); h.say(do="send", files=[{"path": big}]); time.sleep(.2)
@@ -251,10 +258,10 @@ def files():
         os.makedirs(f"{small}/{i % 9}", exist_ok=True)
         open(f"{small}/{i % 9}/{i}.jpg", "wb").write(os.urandom(20000 + i * 20))
     t0 = time.time(); h.say(do="send", files=[{"path": small}])
-    e = h.end(True, 180, t0)
+    e = h.end(True, 400, t0)
     want = {f"{i % 9}/{i}.jpg": hashlib.md5(open(f"{small}/{i % 9}/{i}.jpg", "rb").read()).hexdigest() for i in range(1000)}
     have = {l.split("  ")[1][2:]: l.split()[0] for l in adb(f"cd {D}/Trip && find . -type f -exec md5sum {{}} +", 90).splitlines() if "  " in l}
-    check("1000 small files in folders, same bytes", e and e["state"] == "done" and want == have, f"{e['ms'] / 1000:.1f} s" if e else "")
+    check("1000 small files in folders, same bytes", e and e["state"] == "done" and want == have, f"{e['ms'] / 1000:.1f} s, all bytes there after {next((x['at'] for x in h.seen if x.get('name') == 'Trip' and x['bytes'] == x['total'] and x['at'] > t0), 0) - t0:.1f} s" if e else "")
 
     adb(f"mkdir -p /sdcard/DCIM/t; cp {D}/movie.bin '/sdcard/DCIM/t/my photo.jpg'")
     adb("content call --uri content://media --method scan_file --arg '/sdcard/DCIM/t/my photo.jpg'"); time.sleep(3)

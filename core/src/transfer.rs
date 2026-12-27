@@ -494,10 +494,18 @@ impl Incoming {
             st.left_in[i] -= 1;
             if st.left_in[i] == 0 {
                 st.open.remove(&i);
+                // While it is still open: on a phone every extra open costs a lot.
+                self.stamp(i, &f);
             }
             self.prog.bytes.fetch_add(data.len() as u64, Relaxed);
         }
         Ok(())
+    }
+
+    fn stamp(&self, i: usize, f: &File) {
+        if let Some(t) = self.files[i].mtime.and_then(|t| UNIX_EPOCH.checked_add(Duration::from_secs(t))) {
+            let _ = f.set_modified(t);
+        }
     }
 
     fn fail_if_disk(&self, e: &io::Error) {
@@ -558,12 +566,7 @@ impl Incoming {
         self.st.lock().unwrap().open.clear();
         for (i, part) in self.parts.iter().enumerate() {
             if self.files[i].size == 0 {
-                File::create(part)?;
-            }
-            if let Some(t) = self.files[i].mtime.and_then(|t| UNIX_EPOCH.checked_add(Duration::from_secs(t))) {
-                if let Ok(f) = File::options().write(true).open(part) {
-                    let _ = f.set_modified(t);
-                }
+                self.stamp(i, &File::create(part)?);
             }
         }
         // One rename per top-level item, so a folder of thousands moves in one go.
