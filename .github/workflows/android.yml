@@ -75,14 +75,21 @@ jobs:
       - name: Emulator
         run: |
           sudo chmod 666 /dev/kvm
-          export ANDROID_AVD_HOME=$HOME/.android/avd ANDROID_USER_HOME=$HOME/.android; mkdir -p $ANDROID_AVD_HOME
+          sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL &
+          export ANDROID_USER_HOME=$HOME/.android ANDROID_AVD_HOME=$HOME/.android/avd; mkdir -p $ANDROID_AVD_HOME
           export PATH=$PATH:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin
           I="system-images;android-${{ matrix.api }};google_apis;x86_64"
-          yes | sdkmanager --install emulator "$I" > /dev/null
+          yes | sdkmanager --install emulator "$I" > /dev/null || true
           echo no | avdmanager create avd -n t -k "$I" -d pixel_5
-          echo "disk.dataPartition.size=8G" >> ~/.android/avd/t.avd/config.ini
+          wait; df -h / | tail -1
+          sed -i '/dataPartition/d' $ANDROID_AVD_HOME/t.avd/config.ini; echo "disk.dataPartition.size=6G" >> $ANDROID_AVD_HOME/t.avd/config.ini
           nohup emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 2 > emu.log 2>&1 &
-          timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+          for i in $(seq 100); do
+            [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null)" = 1 ] && echo "up after $((i*2))s" && exit 0
+            kill -0 $! 2>/dev/null || break
+            sleep 2
+          done
+          adb devices; tail -40 emu.log; exit 1
       - name: Use it
         run: |
           export PATH=$PATH:$ANDROID_HOME/platform-tools
