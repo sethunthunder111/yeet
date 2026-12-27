@@ -204,6 +204,7 @@ def sync():
             adb(f"input tap {c[0]} {c[1]}")
         e = h.body("clip", 8, t0, kind="text")
         check("copy on the phone reaches the laptop with no tap", e and "auto-copy-test" in e["body"]["text"], f"{e['at'] - t0:.1f} s after pressing Copy" if e else f"field {p} copy {c}")
+        print("    log:", adb("logcat -d -s yeet:*").replace("\n", " | ")[-700:])
         time.sleep(.5); shot("6-after-copy")
     else:
         check("copy on the phone reaches the laptop with no tap", False, "no text field")
@@ -253,6 +254,12 @@ def files():
     D = "/sdcard/Download/Yeet"
     check("60 MB laptop to phone, same bytes", e and e["state"] == "done" and adb(f"sha256sum {D}/movie.bin", 90).startswith(sha(big)), mbps(e))
 
+    adb("input keyevent 3"); time.sleep(2)
+    print("    load at rest:", adb("top -b -n 1 -m 6 -o %CPU,ARGS | tail -6").replace("\n", " | "), flush=True)
+    os.rename(big, W + "/again.bin"); t0 = time.time(); h.say(do="send", files=[{"path": W + "/again.bin"}]); time.sleep(3)
+    print("    load while receiving:", adb("top -b -n 1 -m 6 -o %CPU,ARGS | tail -6").replace("\n", " | "), flush=True)
+    e = h.end(True, 180, t0); os.rename(W + "/again.bin", big)
+    print("    the same 60 MB with the app closed:", mbps(e), flush=True)
     small = W + "/Trip"
     for i in range(1000):
         os.makedirs(f"{small}/{i % 9}", exist_ok=True)

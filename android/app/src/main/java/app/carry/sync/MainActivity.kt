@@ -222,6 +222,8 @@ private fun Lines(bg: Color, x: Dp) {
 @Composable
 private fun Ball(t: Move?, x: Dp) {
     val k = LocalLook.current
+    // Only whole steps reach the screen, so a slow flight doesn't redraw 60 times a second
+    // and take processor time away from the transfer itself.
     var y by remember { mutableFloatStateOf(1f) }
     var rest by remember { mutableFloatStateOf(1f) }
     var before by remember { mutableStateOf<Move?>(null) }
@@ -229,6 +231,7 @@ private fun Ball(t: Move?, x: Dp) {
     LaunchedEffect(t?.id) {
         if (t != null) { if (before == null) y = if (t.sending) 1f else 0f; rest = if (t.sending) 0f else 1f }
         var v = 0f
+        var at = y
         var last = 0L
         var done = 0L
         while (true) {
@@ -237,9 +240,10 @@ private fun Ball(t: Move?, x: Dp) {
                 last = n
                 val m = now
                 val goal = if (m != null) (if (m.sending) 1 - m.part else m.part) else rest
-                v += ((goal - y) * 38 - v * 11) * dt
-                y += v * dt
-                if (m == null && abs(goal - y) < .002f && abs(v) < .002f) {
+                v += ((goal - at) * 38 - v * 11) * dt
+                at += v * dt
+                if (abs(at - y) > .002f) y = at
+                if (m == null && abs(goal - at) < .002f && abs(v) < .002f) {
                     if (rest == 1f) return@withFrameNanos true
                     // Sent: rest on their side for a moment, then roll back.
                     if (done == 0L) done = n else if (n - done > 1_300_000_000L) rest = 1f

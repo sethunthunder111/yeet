@@ -3,6 +3,7 @@ package app.carry.sync
 import android.accessibilityservice.AccessibilityService
 import android.graphics.PixelFormat
 import android.os.SystemClock
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -43,7 +44,10 @@ class CopyWatch : AccessibilityService() {
             AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> e.className?.contains("Toast") == true && (said.contains("clipboard") || said.contains("copied"))
             else -> false
         }
-        if (hit) Link.main.postDelayed(::look, 350)
+        if (hit) {
+            Log.i("yeet", "copy noticed, event ${e.eventType}")
+            Link.main.postDelayed(::look, 350)
+        }
     }
 
     private fun look() {
@@ -53,7 +57,7 @@ class CopyWatch : AccessibilityService() {
         val v = object : View(this) {
             override fun onWindowFocusChanged(has: Boolean) {
                 super.onWindowFocusChanged(has)
-                if (has) { Clip.push(true); drop() }
+                if (has) { Log.i("yeet", "copy read: ${Clip.push(true)}"); drop() }
             }
         }
         val p = WindowManager.LayoutParams(
@@ -62,8 +66,8 @@ class CopyWatch : AccessibilityService() {
                 WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM, // The keyboard stays where it is.
             PixelFormat.TRANSLUCENT,
         ).apply { gravity = Gravity.TOP or Gravity.START }
-        runCatching { getSystemService(WindowManager::class.java).addView(v, p); view = v }
-        Link.main.postDelayed(::drop, 600)
+        runCatching { getSystemService(WindowManager::class.java).addView(v, p); view = v }.onFailure { Log.w("yeet", "no window for reading", it) }
+        Link.main.postDelayed(::drop, 1500)
     }
 
     private fun drop() {
