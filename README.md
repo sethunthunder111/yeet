@@ -20,6 +20,10 @@ Files, clipboard and notifications between a Windows laptop and an Android phone
 - **Transfers:** files are cut into 1 MiB pieces, sent over four connections, and each piece is checked with BLAKE3 before it is written.
 - **File names from the other side** are cleaned: no paths out of the folder, no reserved Windows names, nothing overwritten.
 
+## The direct link
+
+Files start over the shared network right away. For big ones the laptop also tries to open its own 5 GHz hotspot, next to the network it's on, and the phone joins it next to its own Wi-Fi. Only file data moves over, everything else stays put. The hotspot goes off when the files are done. If it can't be made or joined, cuts anyone's internet, or turns out slower, the files stay on or go back to the shared network. The code for that fallback is tested. The radio part has not been tried on real hardware yet.
+
 ## What Android doesn't allow
 
 Only the app in front may read the clipboard. So copying on the phone reaches the laptop by itself only with "Copy here, paste on the laptop" switched on in the setup. That uses an accessibility service: Android tells it what is pressed, the text box being edited and which app is open. It uses that to notice a copy, keeps none of it and sends none of it. It is declared without the right to look around the screen. When it notices a copy, or when you switch apps, it reads the clipboard for a moment, and Android shows "Yeet pasted from your clipboard". Without it, the tile, the notification button and the app send the clipboard with one tap.
