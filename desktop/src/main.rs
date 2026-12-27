@@ -232,6 +232,7 @@ fn watch_usb(h: AppHandle, s: App) {
                 continue;
             }
             if !on.iter().any(|p| able.contains(p)) {
+                say(&s, format!("cable: Windows sees {}, but the phone's app hasn't said it can share files", usb::name(dev)));
                 continue;
             }
             match usb::Phone::open(dev) {
@@ -244,6 +245,7 @@ fn watch_usb(h: AppHandle, s: App) {
                     let test = yeet_core::cable::new_name();
                     if let Err(e) = yeet_core::cable::Shelf::put(&phone, &test, b"hello") {
                         say(&s, format!("cable: can't write to the phone: {e}"));
+                        tell_why(&h, &s, Some("The cable is in, but the phone won't let the laptop put files on it. Unplug it, unlock the phone, plug it in and press Allow."));
                         skip.insert(dev.clone(), Instant::now() + Duration::from_secs(60));
                         continue;
                     }
@@ -319,6 +321,8 @@ fn worth_a_hotspot(s: &App, t: &TransferInfo) -> bool {
     since.elapsed() > Duration::from_secs(2) && t.total.saturating_sub(t.bytes) / t.rate.max(1) > up.as_secs()
 }
 
+const FASTER: &str = "the normal Wi-Fi was faster";
+
 /// Bring up the laptop's hotspot next to a running transfer, watch it, take it down. The files keep
 /// moving over the shared network meanwhile, and go back to it if anything here fails.
 fn go_direct(h: &AppHandle, s: &App, peer: String) {
@@ -346,10 +350,13 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
     }
     let (h, s) = (h.clone(), s.clone());
     std::thread::spawn(move || {
-        let best = |s: &App| s.live.lock().unwrap().transfers.iter().filter(|t| t.state == "moving").map(|t| t.rate).max().unwrap_or(0);
+        // Bytes over seconds. The momentary speed jumps around, and can be 0 on a slow link.
+        let moved = |s: &App| s.live.lock().unwrap().transfers.iter().map(|t| t.bytes).sum::<u64>();
+        let per_s = |from: u64, to: u64, t: Instant| to.saturating_sub(from) * 1000 / (t.elapsed().as_millis() as u64).max(1);
         let why = (|| -> Result<(), String> {
             let net = hotspot::online();
             let asked = Instant::now();
+            let had = moved(&s);
             trail(&s, &format!("starting a hotspot, laptop on {}", net::describe()));
             let spot = hotspot::start()?;
             let (ssid, pass, five) = (spot.ssid.clone(), spot.pass.clone(), spot.five);
@@ -362,6 +369,7 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
             s.e().send_app(Some(&peer), json!({"k": "direct", "ssid": ssid, "pass": pass, "port": s.e().port(), "five": five}), vec![]);
             let begun = Instant::now();
             let (mut quiet, mut cut, mut before, mut on) = (0, 0, 0, None::<Instant>);
+            let mut mark = None::<(Instant, u64)>;
             loop {
                 std::thread::sleep(Duration::from_secs(1));
                 {
@@ -375,7 +383,7 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
                     }
                     if d.joined && on.is_none() {
                         on = Some(Instant::now());
-                        before = best(&s);
+                        before = per_s(had, moved(&s), asked);
                         d.took = Some(asked.elapsed());
                         s.live.lock().unwrap().route = Some(format!("{kind} hotspot"));
                         trail(&s, &format!("phone joined after {:.1} s, was at {} KB/s", asked.elapsed().as_secs_f32(), before / 1000));
@@ -388,12 +396,16 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
                 if on.is_none() && begun.elapsed() > Duration::from_secs(40) {
                     return Err("the phone didn't join in time".into());
                 }
-                if on.is_some_and(|t| t.elapsed().as_secs() == 8) {
-                    let r = best(&s);
+                // The first seconds go into switching over.
+                if mark.is_none() && on.is_some_and(|t| t.elapsed().as_secs() >= 2) {
+                    mark = Some((Instant::now(), moved(&s)));
+                }
+                if let Some((t, b)) = mark.filter(|m| m.0.elapsed().as_secs() == 8) {
+                    let r = per_s(b, moved(&s), t);
                     trail(&s, &format!("over the hotspot: {} KB/s", r / 1000));
                     let still = s.live.lock().unwrap().transfers.iter().any(|t| t.state == "moving");
                     if still && r < before / 10 * 8 {
-                        return Err("the normal Wi-Fi was faster".into());
+                        return Err(FASTER.into());
                     }
                 }
                 let moving = s.live.lock().unwrap().transfers.iter().any(|t| ["moving", "waiting"].contains(&t.state));
@@ -415,7 +427,7 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
         if !wired {
             s.live.lock().unwrap().route = None;
         }
-        s.live.lock().unwrap().spot_why = why.as_ref().err().map(|e| format!("Files went over the Wi-Fi. The hotspot didn't work: {e}."));
+        s.live.lock().unwrap().spot_why = why.as_ref().err().map(|e| if e == FASTER { "Files went over the Wi-Fi, because it was faster than the hotspot.".into() } else { format!("Files went over the Wi-Fi. The hotspot didn't work: {e}.") });
         trail(&s, &match &why { Ok(()) => "hotspot off, files are done".into(), Err(e) => format!("no hotspot: {e}") });
         let mut d = s.direct.lock().unwrap();
         d.busy = false;

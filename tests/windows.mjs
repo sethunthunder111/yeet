@@ -55,8 +55,12 @@ const pix = await until(() => { const s = ps("Add-Type -A System.Windows.Forms,S
 check("a phone screenshot lands on the Windows clipboard, pixel for pixel", pix === "720x1600 ffff0000 ff0cc863", pix ?? "");
 
 // Clipboard, laptop to phone.
-seen.length = 0; await sleep(700);
-check("what came from the phone is not sent back to it", !seen.some((e) => e.e === "app"));
+const told = await until(() => seen.find((e) => e.body?.k === "took"), 5);
+check("the laptop tells the phone what became of its screenshot", /is on the clipboard/.test(told?.body.text), told?.body.text ?? "");
+await sleep(700);
+const back = seen.filter((e) => e.body?.k === "clip");
+check("what came from the phone is not sent back to it", !back.length, JSON.stringify(back).slice(0, 200));
+seen.length = 0;
 let t0 = Date.now(); ps("Set-Clipboard 'from the laptop'");
 check("text copied on the laptop reaches the phone", !!(await got((e) => e.body?.text === "from the laptop")));
 seen.length = 0;

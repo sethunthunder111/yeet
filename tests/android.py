@@ -163,13 +163,27 @@ def sync():
     time.sleep(2); n = sum(1 for e in h.seen if (e.get("body") or {}).get("shot"))
     check("and only once", n == 1, n)
 
-    # Samsung saves JPGs in another folder.
-    adb("mkdir -p /sdcard/DCIM/Screenshots; screencap -p /sdcard/DCIM/Screenshots/Screenshot_20261227_210801_One_UI_Home.jpg"); t0 = time.time()
-    adb("content call --uri content://media --method scan_file --arg /sdcard/DCIM/Screenshots/Screenshot_20261227_210801_One_UI_Home.jpg")
+    # Samsung saves JPGs in another folder. Listed the way its own app does it: through the photo list.
+    def listed(folder, name):
+        q = f"content query --uri content://media/external/images/media --projection _id:is_pending:relative_path --where \"_display_name='{name}'\""
+        said = adb(f"content call --uri content://media --method scan_file --arg /storage/emulated/0/{folder}/{name}")
+        for n in range(20):
+            row = adb(q)
+            if "Row" in row:
+                return time.time(), row.strip()
+            time.sleep(.5)
+        return time.time(), f"never listed, the scan said {said!r}, the folder holds {adb(f'ls -l /sdcard/{folder}')!r}"
+    name = "Screenshot_20261227_210801_One_UI_Home.jpg"
+    adb(f"mkdir -p /sdcard/DCIM/Screenshots /sdcard/DCIM/Camera; screencap -p /sdcard/DCIM/Screenshots/{name}")
+    t0 = time.time()
+    at, row = listed("DCIM/Screenshots", name)
+    print("    listed after", round(at - t0, 1), "s:", row)
     e = h.body("clip", 20, t0, kind="image", shot=True)
-    check("a screenshot in Samsung's folder goes too", e, "" if e else adb("logcat -d -s yeet:* | tail -8"))
-    t0 = time.time(); adb("mkdir -p /sdcard/DCIM/Camera; cp /sdcard/DCIM/Screenshots/*.jpg /sdcard/DCIM/Camera/20261227_1.jpg; content call --uri content://media --method scan_file --arg /sdcard/DCIM/Camera/20261227_1.jpg")
-    check("an ordinary photo doesn't", not h.body("clip", 8, t0, kind="image"), adb("logcat -d -s yeet:* | tail -8"))
+    check("a screenshot in Samsung's folder goes too", e, f"{e['at'] - at:.1f} s after Android listed it" if e else adb("logcat -d -s yeet:* | tail -8"))
+    t0 = time.time(); adb(f"cp /sdcard/DCIM/Screenshots/{name} /sdcard/DCIM/Camera/20261227_1.jpg")
+    at, row = listed("DCIM/Camera", "20261227_1.jpg")
+    print("    listed after", round(at - t0, 1), "s:", row)
+    check("an ordinary photo doesn't", "Row" in row and not h.body("clip", 8, t0, kind="image"), adb("logcat -d -s yeet:* | tail -8"))
 
     # ---- clipboard, laptop to phone, app in the background ----
     h.tell({"k": "clip", "kind": "text", "text": "hello-from-laptop"}); time.sleep(1)
@@ -236,6 +250,26 @@ def sync():
         t1 = time.time(); adb("input keyevent 3")
         e = h.got(lambda e: "second" in ((e.get("body") or {}).get("text") or ""), 8, t0)
         check("a copy without any label is caught when switching apps", e, ("caught at once" if early else f"{e['at'] - t1:.1f} s after leaving the app") if e else adb("logcat -d -s yeet:*")[-400:])
+        # An authenticator marks its codes as private. They stay here, and the phone says so, until that is switched on.
+        sh("push", "copy.dex", "/data/local/tmp/copy.dex")
+        def secret(code):
+            t = time.time()
+            print("    private copy:", adb(f"CLASSPATH=/data/local/tmp/copy.dex app_process / Copy {code} 2>&1")[-200:])
+            # Another app comes to the front, as after copying a code.
+            adb("am start -a android.settings.SETTINGS"); time.sleep(3); adb("input keyevent 3")
+            return t
+        t0 = secret("771204")
+        check("a private copy stays on the phone", not h.body("clip", 9, t0, kind="text", text="771204"))
+        check("and the phone says so", until(lambda: "That copy stayed on your phone" in adb("dumpsys notification --noredact"), 5), adb("logcat -d -s yeet:*")[-300:])
+        adb("monkey -p app.carry.sync -c android.intent.category.LAUNCHER 1"); time.sleep(3)
+        for _ in range(5):
+            if find("^Send private copies too$"):
+                break
+            adb("input swipe 500 1700 500 900 400"); time.sleep(1.5)
+        shot("6-private"); on = tap("^Send private copies too$", 5); time.sleep(1); adb("input keyevent 3"); time.sleep(1)
+        t0 = secret("358816")
+        e = h.body("clip", 12, t0, kind="text", text="358816")
+        check("with the setting on it goes to the laptop, marked as private", on and e and e["body"].get("private") is True, "" if e else adb("logcat -d -s yeet:*")[-300:])
     else:
         check("copy on the phone reaches the laptop with no tap", False, "no text field")
 

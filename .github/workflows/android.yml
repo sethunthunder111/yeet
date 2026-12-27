@@ -102,6 +102,9 @@ jobs:
           java -jar apksigner.jar sign --ks t.jks --ks-pass pass:test1234 --out yeet.apk unsigned.apk
           java -jar apksigner.jar verify yeet.apk
           chmod +x built/yeet-cli
+          J=$(ls -d $ANDROID_HOME/platforms/android-3* | sort -V | tail -1)/android.jar
+          mkdir -p cls; javac -source 17 -target 17 -cp $J -d cls tests/copy/Copy.java
+          $(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/d8 --lib $J --output cls cls/Copy.class; mv cls/classes.dex copy.dex
       - name: Emulator
         run: |
           sudo chmod 666 /dev/kvm
