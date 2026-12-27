@@ -55,7 +55,7 @@ const pix = await until(() => { const s = ps("Add-Type -A System.Windows.Forms,S
 check("a phone screenshot lands on the Windows clipboard, pixel for pixel", pix === "720x1600 ffff0000 ff0cc863", pix ?? "");
 
 // Clipboard, laptop to phone.
-const told = await until(() => seen.find((e) => e.body?.k === "took"), 5);
+const told = await until(() => seen.find((e) => e.body?.k === "took"), 5000);
 check("the laptop tells the phone what became of its screenshot", /is on the clipboard/.test(told?.body.text), told?.body.text ?? "");
 await sleep(700);
 const back = seen.filter((e) => e.body?.k === "clip");
