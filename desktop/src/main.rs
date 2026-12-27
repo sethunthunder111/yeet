@@ -636,9 +636,6 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
             let (power, data, files, open) = (m["power"] == true, m["data"] == true, m["files"] == true, m["open"] == true);
             trail(s, &format!("phone's USB port: power={power} data={data} files={files} allowed={open}"));
             s.cable.lock().unwrap().port = Some((data, files && open));
-            if !data {
-                s.live.lock().unwrap().cable_why = None;
-            }
         }
         "can_cable" => {
             s.cable.lock().unwrap().able.insert(id);
