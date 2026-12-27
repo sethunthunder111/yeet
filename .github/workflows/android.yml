@@ -22,13 +22,22 @@ jobs:
           restore-keys: |
             android-${{ hashFiles('Cargo.lock', 'android/**/*.kts') }}-
             android-
+      - id: core
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/app/src/main/jniLibs
+            built
+          key: core-${{ hashFiles('core/src/**', 'core/Cargo.toml', 'jni/**', 'Cargo.toml', 'Cargo.lock') }}
       - name: Rust core for the phone
+        if: steps.core.outputs.cache-hit != 'true'
         run: |
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           command -v cargo-ndk || cargo install cargo-ndk --locked
           export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$(ls $ANDROID_HOME/ndk | grep '^27' | tail -1)
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 30 -o android/app/src/main/jniLibs build --release -p yeet-jni
           cargo build --release -p yeet-core --bin yeet-cli
+          mkdir -p built && cp target/release/yeet-cli built/
       - name: App
         run: |
           export JAVA_HOME=$JAVA_HOME_17_X64
@@ -43,7 +52,7 @@ jobs:
           path: |
             unsigned.apk
             apksigner.jar
-            target/release/yeet-cli
+            built/yeet-cli
           retention-days: 5
   use-it:
     needs: apk
@@ -62,10 +71,11 @@ jobs:
           keytool -genkeypair -keystore t.jks -storepass test1234 -alias t -keyalg RSA -keysize 2048 -validity 30 -dname CN=test
           java -jar apksigner.jar sign --ks t.jks --ks-pass pass:test1234 --out yeet.apk unsigned.apk
           java -jar apksigner.jar verify yeet.apk
-          chmod +x target/release/yeet-cli
+          chmod +x built/yeet-cli
       - name: Emulator
         run: |
           sudo chmod 666 /dev/kvm
+          export ANDROID_AVD_HOME=$HOME/.android/avd ANDROID_USER_HOME=$HOME/.android; mkdir -p $ANDROID_AVD_HOME
           export PATH=$PATH:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin
           I="system-images;android-${{ matrix.api }};google_apis;x86_64"
           yes | sdkmanager --install emulator "$I" > /dev/null
@@ -76,7 +86,7 @@ jobs:
       - name: Use it
         run: |
           export PATH=$PATH:$ANDROID_HOME/platform-tools
-          python3 tests/android.py target/release/yeet-cli yeet.apk shots
+          python3 tests/android.py built/yeet-cli yeet.apk shots
       - if: always()
         uses: actions/upload-artifact@v4
         with: {name: 'android-shots-${{ matrix.api }}', path: shots, retention-days: 5}
