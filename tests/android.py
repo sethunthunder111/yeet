@@ -134,7 +134,7 @@ shot("1-first-start")
 wrong = "111111" if code != "111111" else "222222"
 tap("Type it instead"); time.sleep(1); adb(f"input text {wrong}")
 check("a wrong code is refused, and says so", until(lambda: find("[Ww]rong code"), 30) and not h.got(lambda e: e.get("e") == "paired", 0.1))
-if not find("Type it instead"):
+if not until(lambda: find("Type it instead"), 10):
     adb("input keyevent 4")
 tap("Type it instead"); time.sleep(1); adb(f"input text {code}")
 check("pairs with the typed code", h.got(lambda e: e.get("e") == "online", 30))
@@ -280,13 +280,16 @@ def files():
     c = time.time(); adb("mkdir /sdcard/Download/n; cd /sdcard/Download/n; for i in $(seq 200); do echo $i > $i.jpg; done; rm -r /sdcard/Download/n", 90); c = time.time() - c
     print(f"    bare emulator: network {a:.0f} MB/s, storage {b:.0f} MB/s, making 200 small files {c:.1f} s", flush=True)
     srv.kill()
-    # Zeroes are kind to an emulator. The same amount of real bytes, from the network to its storage and back, still without our app.
-    subprocess.run(f"head -c {200 << 20} /dev/urandom > {W}/raw", shell=True, check=True)
-    srv = subprocess.Popen(f"nc -l -p 5556 -q 1 < {W}/raw > /dev/null", shell=True); time.sleep(.5)
-    a = time.time(); adb("nc -w 5 10.0.2.2 5556 < /dev/null > /data/local/tmp/raw", 120); n = int(adb("stat -c %s /data/local/tmp/raw") or 0); a = n / 1e6 / (time.time() - a); srv.kill()
-    srv = subprocess.Popen(f"nc -l -p 5557 > {W}/raw2", shell=True); time.sleep(.5)
-    b = time.time(); adb("nc -q 1 10.0.2.2 5557 < /data/local/tmp/raw > /dev/null; rm /data/local/tmp/raw", 120); b = os.path.getsize(W + "/raw2") / 1e6 / (time.time() - b); srv.kill()
-    print(f"    bare emulator, real bytes: {n / 1e6:.0f} MB in to storage {a:.0f} MB/s, back out {b:.0f} MB/s", flush=True)
+    # Zeroes are kind to an emulator. Real bytes, from the network to its storage and back, still without our app.
+    import socket
+    raw = os.urandom(100 << 20); ls = socket.create_server(("", 5556)); ls.settimeout(20)
+    p = subprocess.Popen(["adb", "shell", "nc 10.0.2.2 5556 < /dev/null > /data/local/tmp/raw"]); c = ls.accept()[0]
+    a = time.time(); c.sendall(raw); c.close(); p.wait(60); a = time.time() - a; n = int(adb("stat -c %s /data/local/tmp/raw") or 0)
+    p = subprocess.Popen(["adb", "shell", "nc 10.0.2.2 5556 < /data/local/tmp/raw"]); c = ls.accept()[0]; c.settimeout(60)
+    b = time.time(); m = 0
+    while m < n and (x := c.recv(1 << 20)): m += len(x)
+    b = time.time() - b; c.close(); p.kill(); ls.close(); adb("rm /data/local/tmp/raw")
+    print(f"    bare emulator, real bytes: {n >> 20} MB in to storage {n / 1e6 / a:.0f} MB/s, {m >> 20} MB back out {m / 1e6 / b:.0f} MB/s", flush=True)
     core_alone()
     big = W + "/movie.bin"
     subprocess.run(f"head -c {60 << 20} /dev/urandom > {big}", shell=True, check=True)
