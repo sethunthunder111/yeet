@@ -116,6 +116,11 @@ r = sh("install", "-r", APK, t=180)
 check("installs", "Success" in r.stdout, r.stdout + r.stderr if "Success" not in r.stdout else "")
 adb("pm grant app.carry.sync android.permission.POST_NOTIFICATIONS")
 adb("settings put system screen_off_timeout 1800000; svc power stayon true; input keyevent 82; wm dismiss-keyguard")
+# A slow test machine makes the system itself stutter. Its "not responding" box would cover our app.
+adb("settings put global hide_error_dialogs 1")
+if find("isn't responding"):
+    tap("^Wait$", 3)
+time.sleep(20 if sdk > 34 else 5)
 adb("logcat -c")
 h = Host()
 h.say(do="open_pairing")
