@@ -3,7 +3,7 @@ on:
   push:
     paths: [core/**, jni/**, android/**, Cargo.*, tests/**, .github/workflows/android.yml]
 permissions: {contents: read}
-concurrency: {group: android, cancel-in-progress: true}
+concurrency: {group: "android-${{ github.sha }}"}
 jobs:
   apk:
     runs-on: ubuntu-latest
