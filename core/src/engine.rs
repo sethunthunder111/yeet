@@ -137,8 +137,9 @@ pub struct Engine {
 
 const PAIR_SECONDS: u64 = 300;
 const PAIR_TRIES: u32 = 5;
-const PING_EVERY: Duration = Duration::from_secs(10);
-const DEAD_AFTER: Duration = Duration::from_secs(26);
+// Each ping wakes a sleeping phone, so not too often. Broken links are mostly noticed sooner, on use.
+const PING_EVERY: Duration = Duration::from_secs(25);
+const DEAD_AFTER: Duration = Duration::from_secs(65);
 const GIVE_UP: Duration = Duration::from_secs(600);
 
 fn other(s: &str) -> io::Error {

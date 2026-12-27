@@ -1,0 +1,196 @@
+package app.carry.sync
+
+import android.app.Application
+import android.content.ContentResolver
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.Uri
+import android.os.Environment
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.system.Os
+import android.system.OsConstants
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Link.init(this)
+    }
+}
+
+data class Laptop(val id: String, val name: String, val online: Boolean)
+
+data class Move(
+    val id: String, val sending: Boolean, val state: String, val name: String, val files: Int,
+    val bytes: Long, val total: Long, val rate: Long, val ms: Long, val paths: List<String>, val error: String?,
+) {
+    val live get() = state == "moving" || state == "waiting"
+    val part get() = if (total > 0) (bytes.toFloat() / total).coerceIn(0f, 1f) else if (state == "done") 1f else 0f
+}
+
+/** App-wide state and the glue between the core and Android. */
+object Link {
+    lateinit var app: Application
+        private set
+    lateinit var prefs: SharedPreferences
+        private set
+    val main = Handler(Looper.getMainLooper())
+
+    /** One background thread keeps messages in order and off the core's own threads. */
+    val work by lazy { Handler(HandlerThread("yeet-work").apply { start() }.looper) }
+
+    var laptops by mutableStateOf(listOf<Laptop>())
+        private set
+    val moves = mutableStateListOf<Move>()
+    var pairing by mutableStateOf(false)
+    var pairError by mutableStateOf<String?>(null)
+    var said by mutableStateOf<String?>(null)
+    @Volatile private var started = false
+
+    val online get() = laptops.any { it.online }
+
+    fun init(a: Application) {
+        app = a
+        prefs = a.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    }
+
+    fun folder() = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), app.getString(R.string.app_name))
+
+    @Synchronized
+    fun start() {
+        if (started) return
+        val name = Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME) ?: android.os.Build.MODEL
+        Core.ask(obj("do" to "start", "data" to File(app.filesDir, "device").path, "out" to folder().path, "name" to name))
+        started = true
+        refresh()
+    }
+
+    @Synchronized
+    fun stop() {
+        if (!started) return
+        started = false
+        Core.ask(obj("do" to "shutdown"))
+        main.post { laptops = laptops.map { it.copy(online = false) } }
+    }
+
+    fun refresh() {
+        val s = runCatching { Core.ask(obj("do" to "status")) as JSONObject }.getOrNull() ?: return
+        val p = s.getJSONArray("peers")
+        val list = (0 until p.length()).map { p.getJSONObject(it) }.map { Laptop(it.getString("id"), it.getString("name"), it.getBoolean("online")) }
+        main.post { laptops = list; LinkService.instance?.show() }
+    }
+
+    fun tell(body: JSONObject, blob: ByteArray? = null): Boolean =
+        started && runCatching { Core.ask(obj("do" to "app", "body" to body), blob) == true }.getOrDefault(false)
+
+    fun say(text: String) = main.post { said = text }
+
+    fun join(uri: String?, code: String?) {
+        pairError = null
+        pairing = true
+        LinkService.start(app)
+        work.post {
+            runCatching {
+                start()
+                Core.ask(if (uri != null) obj("do" to "join_uri", "uri" to uri) else obj("do" to "join_code", "code" to code))
+            }.onFailure { main.post { pairing = false; pairError = it.message } }
+        }
+    }
+
+    // ---- events from the core ----
+
+    fun onEvent(e: JSONObject, blob: ByteArray?) {
+        work.post { runCatching { handle(e, blob) }.onFailure { android.util.Log.w("yeet", "event ${e.optString("e")}", it) } }
+    }
+
+    private fun handle(e: JSONObject, blob: ByteArray?) {
+        when (e.getString("e")) {
+            "online" -> { refresh(); LinkService.instance?.sendBattery(true) }
+            "offline", "unpaired" -> refresh()
+            "paired" -> { main.post { pairing = false; pairError = null }; refresh() }
+            "pair_failed" -> main.post { pairing = false; pairError = e.getString("why") }
+            "transfer" -> moved(e)
+            "app" -> message(e.getJSONObject("body"), blob)
+        }
+    }
+
+    private fun message(m: JSONObject, blob: ByteArray?) {
+        when (m.optString("k")) {
+            "clip" -> if (prefs.getBoolean("clipboard", true)) Clip.put(m, blob)
+            "notif_dismiss" -> Notes.instance?.dismiss(m.getString("key"))
+            "notif_reply" -> Notes.instance?.reply(m.getString("key"), m.optInt("i", -1), m.getString("text"))
+            "ring" -> Ringer.set(m.optBoolean("on"))
+        }
+    }
+
+    private fun moved(e: JSONObject) {
+        val p = e.getJSONArray("paths")
+        val t = Move(
+            e.getString("id"), e.getBoolean("sending"), e.getString("state"), e.getString("name"), e.getInt("files"),
+            e.getLong("bytes"), e.getLong("total"), e.getLong("rate"), e.getLong("ms"),
+            (0 until p.length()).map { p.getString(it) }, if (e.isNull("error")) null else e.getString("error"),
+        )
+        main.post {
+            val i = moves.indexOfFirst { it.id == t.id && it.sending == t.sending }
+            if (i >= 0) moves[i] = t else moves.add(0, t)
+            while (moves.size > 30) moves.removeAt(moves.size - 1)
+            LinkService.instance?.moving(moves.any { it.state == "moving" })
+        }
+        if (t.state == "done" && !t.sending) LinkService.instance?.arrived(t)
+    }
+
+    // ---- sending ----
+
+    /** Opens each file and hands it to the core, which reads it directly. Call off the main thread. */
+    fun send(uris: List<Uri>) {
+        val files = JSONArray()
+        val fds = mutableListOf<Int>()
+        try {
+            for (u in uris) {
+                val (name, pfd) = open(u) ?: continue
+                val fd = pfd.detachFd()
+                fds += fd
+                files.put(obj("fd" to fd, "name" to name))
+            }
+            if (files.length() == 0) return say("Couldn't open that file").let {}
+            start()
+            Core.ask(obj("do" to "send", "files" to files, "tag" to "files"))
+            fds.clear() // The core owns them now.
+        } catch (e: Exception) {
+            fds.forEach { runCatching { ParcelFileDescriptor.adoptFd(it).close() } }
+            say(if (laptops.isEmpty()) "Pair your laptop first" else e.message ?: "Couldn't send that")
+        }
+    }
+
+    private fun open(u: Uri): Pair<String, ParcelFileDescriptor>? {
+        // Another app must not be able to make us send our own private files.
+        if (u.scheme != ContentResolver.SCHEME_CONTENT || u.authority == "app.carry.sync.files") return null
+        val r = app.contentResolver
+        var name: String? = null
+        runCatching {
+            r.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) name = it.getString(0) }
+        }
+        val n = name?.takeIf { it.isNotBlank() } ?: ("file" + (r.getType(u)?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }?.let { ".$it" } ?: ""))
+        val p = runCatching { r.openFileDescriptor(u, "r") }.getOrNull() ?: return null
+        val seekable = p.statSize >= 0 && runCatching { Os.lseek(p.fileDescriptor, 0, OsConstants.SEEK_CUR) }.isSuccess
+        if (seekable) return n to p
+        // Cloud apps hand out a stream of unknown length. Save it first, then send that.
+        val tmp = File.createTempFile("send", null, app.cacheDir)
+        ParcelFileDescriptor.AutoCloseInputStream(p).use { i -> FileOutputStream(tmp).use { i.copyTo(it, 1 shl 20) } }
+        val f = ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY)
+        tmp.delete() // Stays readable through the open handle, gone afterwards.
+        return n to f
+    }
+}

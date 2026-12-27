@@ -277,6 +277,9 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
             s.live.lock().unwrap().battery.insert(id, b);
         }
         "ringing" => s.live.lock().unwrap().ringing = m["on"] == true,
+        "reply_failed" => {
+            let _ = h.emit("oops", "That chat was already closed on the phone, so the reply wasn't sent");
+        }
         "url" => {
             let u = str("url");
             if is_web(&u) {

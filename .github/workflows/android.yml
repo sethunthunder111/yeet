@@ -1,0 +1,44 @@
+name: Android app
+on:
+  push:
+    paths: [core/**, jni/**, android/**, Cargo.*, tests/**, .github/workflows/android.yml]
+permissions: {contents: read}
+concurrency: {group: android, cancel-in-progress: true}
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/cargo-ndk
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            target
+          key: android-${{ hashFiles('Cargo.lock', 'android/**/*.kts') }}-${{ github.sha }}
+          restore-keys: |
+            android-${{ hashFiles('Cargo.lock', 'android/**/*.kts') }}-
+            android-
+      - name: Rust core for the phone
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          command -v cargo-ndk || cargo install cargo-ndk --locked
+          export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$(ls $ANDROID_HOME/ndk | grep '^27' | tail -1)
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 30 -o android/app/src/main/jniLibs build --release -p yeet-jni
+          cargo build --release -p yeet-core --bin yeet-cli
+      - name: App
+        run: |
+          export JAVA_HOME=$JAVA_HOME_17_X64
+          export YEET_BUILD=${{ github.run_number }}
+          cd android && ./gradlew --no-daemon -q assembleRelease
+          ls -la app/build/outputs/apk/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk-unsigned
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            target/release/yeet-cli
+          retention-days: 5
