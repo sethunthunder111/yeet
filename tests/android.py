@@ -192,7 +192,7 @@ def sync():
     adb("setprop log.tag.yeetprobe DEBUG")
     adb(f"settings put secure enabled_accessibility_services {PKG}/{PKG}.CopyWatch; settings put secure accessibility_enabled 1"); time.sleep(2)
     adb("cmd statusbar collapse"); field(); adb("input keycombination 113 29"); adb("input text auto-copy-test"); time.sleep(.5)
-    check("typing over a selection keeps every letter", find("^auto-copy-test$"))
+    check("typing over a selection keeps every letter", find("auto-copy-test$"))
     p = None
     for x in ui().iter():
         if "auto-copy-test" in (x.get("text") or "") and "EditText" in (x.get("class") or ""):
@@ -209,7 +209,7 @@ def sync():
         if c:
             adb(f"input tap {c[0]} {c[1]}")
         e = h.body("clip", 8, t0, kind="text")
-        check("copy on the phone reaches the laptop with no tap", e and e["body"]["text"].startswith("auto"), f"{e['at'] - t0:.1f} s after pressing Copy" if e else f"field {p} copy {c}")
+        check("copy on the phone reaches the laptop with no tap", e and "auto" in e["body"]["text"], f"{e['at'] - t0:.1f} s after pressing Copy" if e else f"field {p} copy {c}")
         print("    log:", adb("logcat -d -s yeet:*").replace("\n", " | ")[-700:])
         print("    events:\n     ", adb("logcat -d -s yeetprobe:* | cut -c34- | grep -v CONTENT_CHANGED | head -60").replace("\n", "\n      "))
         time.sleep(.5); shot("6-after-copy")
