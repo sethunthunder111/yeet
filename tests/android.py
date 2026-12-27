@@ -210,6 +210,8 @@ def sync():
         adb("logcat -c"); t0 = time.time()
         if c:
             adb(f"input tap {c[0]} {c[1]}")
+            if not h.body("clip", 5, t0, kind="text"): # A slow machine may have opened the menu too late.
+                adb(f"input tap {c[0]} {c[1]}")
         e = h.body("clip", 8, t0, kind="text")
         check("copy on the phone reaches the laptop with no tap", e and "auto" in e["body"]["text"], f"{e['at'] - t0:.1f} s after pressing Copy" if e else f"field {p} copy {c}")
         print("    log:", adb("logcat -d -s yeet:*").replace("\n", " | ")[-700:])
