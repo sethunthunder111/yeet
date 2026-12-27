@@ -16,10 +16,15 @@ const check = (name, ok, extra = "") => { console.log(`${ok ? "PASS" : "FAIL"}  
 const until = async (f, ms = 8000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) return null; await sleep(150); } };
 
 const app = spawn(exe, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333" }, stdio: "inherit" });
+app.on("exit", (c, s) => console.log("app ended", c, s));
+const desktop = (f) => ps(`Add-Type -A System.Windows.Forms,System.Drawing; $s=[Windows.Forms.SystemInformation]::VirtualScreen; $b=New-Object Drawing.Bitmap $s.Width,$s.Height; [Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save('${join(process.cwd(), out, f)}')`);
 
 // The window, over the browser's debug port.
 const page = await until(async () => { try { return (await (await fetch("http://127.0.0.1:9333/json")).json()).find((p) => p.type === "page"); } catch { return null; } }, 40000);
-if (!page) { console.log("FAIL  window never opened"); process.exit(1); }
+if (!page) {
+  console.log("FAIL  window never opened"); desktop("stuck.png");
+  try { console.log(await (await fetch("http://127.0.0.1:9333/json")).text()); } catch (e) { console.log(String(e.cause ?? e)); }
+  console.log(ps("Get-Process | ? {$_.Name -match 'Yeet|webview'} | ft Id,Name,MainWindowTitle,Responding | Out-String; Get-WinEvent -FilterHashtable @{LogName='Application';Level=2} -MaxEvents 3 -EA 0 | fl Message | Out-String; (Get-CimInstance Win32_Process | ? {$_.Name -match 'webview'} | select -First 1).CommandLine")); process.exit(1); }
 const ws = new WebSocket(page.webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r));
 let n = 0; const waits = new Map(); ws.onmessage = (m) => { const d = JSON.parse(m.data); waits.get(d.id)?.(d.result); };
 const cdp = (method, params = {}) => new Promise((r) => { waits.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })); });
@@ -93,7 +98,7 @@ e = await got((e) => e.e === "transfer" && !e.sending && ["done", "failed"].incl
 check("1 GB laptop to phone through Send to, same bytes", e?.state === "done" && (await hash(big)) === (await hash(e.paths[0])), `${Math.round(e?.total / e?.ms / 1000)} MB/s on this one machine`);
 await js(`document.querySelector('[data-tab=files]').click()`); await sleep(2500); await shot("files");
 await js(`document.querySelector('[data-tab=settings]').click()`); await sleep(300); await shot("settings");
-ps(`Add-Type -A System.Windows.Forms,System.Drawing; $s=[Windows.Forms.SystemInformation]::VirtualScreen; $b=New-Object Drawing.Bitmap $s.Width,$s.Height; [Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save('${join(out, "desktop.png")}')`);
+desktop("desktop.png");
 
 // The installer's work.
 check("the installer added the firewall rule, local network only", /LocalSubnet/i.test(ps("netsh advfirewall firewall show rule name=Yeet")));
