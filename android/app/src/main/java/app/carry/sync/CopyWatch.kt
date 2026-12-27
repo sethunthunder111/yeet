@@ -3,6 +3,7 @@ package app.carry.sync
 import android.accessibilityservice.AccessibilityService
 import android.graphics.PixelFormat
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -23,6 +24,9 @@ class CopyWatch : AccessibilityService() {
 
     private var view: View? = null
     private var lastRead = 0L
+    private var front: String? = null
+    private val reader = Runnable { look() }
+    private val dropper = Runnable { drop() }
     private val words by lazy {
         listOf(android.R.string.copy, android.R.string.cut, android.R.string.copyUrl).map { getString(it).lowercase() }.toSet() + setOf("copy", "cut", "copied")
     }
@@ -36,6 +40,11 @@ class CopyWatch : AccessibilityService() {
         val pkg = e.packageName?.toString() ?: return
         if (pkg == packageName) return
         val said = (e.text.joinToString(" ") + " " + (e.contentDescription ?: "")).lowercase().trim()
+        // Some apps have copy buttons without a label. Leaving the app is the second chance to catch those.
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != "com.android.systemui" && !isKeyboard(pkg)) {
+            if (front != null && front != pkg) { Link.main.removeCallbacks(reader); Link.main.postDelayed(reader, 500) }
+            front = pkg
+        }
         val hit = when (e.eventType) {
             // The "Copy" entry of a menu, or a copy button in some app.
             AccessibilityEvent.TYPE_VIEW_CLICKED -> said.length < 40 && words.any { said.contains(it) }
@@ -46,9 +55,13 @@ class CopyWatch : AccessibilityService() {
         }
         if (hit) {
             Log.i("yeet", "copy noticed, event ${e.eventType}")
-            Link.main.postDelayed(::look, 350)
+            Link.main.removeCallbacks(reader)
+            Link.main.postDelayed(reader, 350)
         }
     }
+
+    private fun isKeyboard(pkg: String) =
+        Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.startsWith("$pkg/") == true
 
     private fun look() {
         val now = SystemClock.uptimeMillis()
@@ -67,10 +80,11 @@ class CopyWatch : AccessibilityService() {
             PixelFormat.TRANSLUCENT,
         ).apply { gravity = Gravity.TOP or Gravity.START }
         runCatching { getSystemService(WindowManager::class.java).addView(v, p); view = v }.onFailure { Log.w("yeet", "no window for reading", it) }
-        Link.main.postDelayed(::drop, 1500)
+        Link.main.postDelayed(dropper, 1500)
     }
 
     private fun drop() {
+        Link.main.removeCallbacks(dropper)
         val v = view ?: return
         view = null
         runCatching { getSystemService(WindowManager::class.java).removeViewImmediate(v) }

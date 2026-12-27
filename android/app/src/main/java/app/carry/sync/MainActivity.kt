@@ -322,6 +322,12 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
 
     val steps = buildList<@Composable () -> Unit> {
         if (!awake) add { Step("Stay connected with the screen off", "Without this your phone cuts the link after a while.", "Allow") { go(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, mine)) } }
+        if (!copies && !skip) add {
+            Step("Copy here, paste on the laptop", "Without this you'd have to press Send clipboard every time. Tap Turn on, open Installed apps, then ${c.getString(R.string.copy_watch_name)}, and switch it on. Android warns you because it's a strong permission: ${stringName()} gets told which buttons you press and which app is open. It can't read your screen.", "Turn on", "Skip", { skip = true; Link.prefs.edit().putBoolean("skip_copy", true).apply() }) {
+                Link.prefs.edit().putBoolean("tried", true).apply(); tried = true
+                go(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
         if (!shots) add { Step("Screenshots", "Take one here, paste it on your laptop. Pick Allow all, or new ones can't be seen.", "Allow") { ask.launch(arrayOf(Shots.permission)) } }
         if (!notes) add {
             Step("Notifications on your laptop", "Read them and reply from there.", "Turn on") {
@@ -329,14 +335,8 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
                 go(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(c, Notes::class.java).flattenToString()))
             }
         }
-        if (!copies && !skip) add {
-            Step("Copy without a tap", "Android hides the clipboard from apps in the background. This lets ${stringName()} notice a copy and send it by itself. Without it, use Send clipboard.", "Turn on", "Not now", { skip = true; Link.prefs.edit().putBoolean("skip_copy", true).apply() }) {
-                Link.prefs.edit().putBoolean("tried", true).apply(); tried = true
-                go(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
-        }
         if (tried && (!notes || (!copies && !skip))) add {
-            Step("Says it's a restricted setting?", "Open app info, tap the three dots in the corner, then Allow restricted settings. Then try again.", "App info") { go(self) }
+            Step("Greyed out or \"restricted setting\"?", "Android does that to apps from outside the Play Store. Try the switch once, then open app info, tap the three dots at the top, and pick Allow restricted settings. Now the switch works.", "App info") { go(self) }
         }
     }
 
@@ -348,7 +348,7 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
         }
         item { Toggle("Sync the clipboard", "clipboard") }
         if (shots) item { Toggle("Send screenshots to the laptop's clipboard", "shots") }
-        if (!copies && skip) item { Box(Modifier.padding(horizontal = 22.dp)) { Act("Set up copy without a tap") { skip = false; Link.prefs.edit().putBoolean("skip_copy", false).apply() } } }
+        if (!copies && skip) item { Box(Modifier.padding(horizontal = 22.dp)) { Act("Set up copy to laptop") { skip = false; Link.prefs.edit().putBoolean("skip_copy", false).apply() } } }
         item {
             var sure by remember { mutableStateOf(false) }
             Box(Modifier.padding(horizontal = 22.dp)) {
