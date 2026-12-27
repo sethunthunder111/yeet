@@ -163,6 +163,14 @@ def sync():
     time.sleep(2); n = sum(1 for e in h.seen if (e.get("body") or {}).get("shot"))
     check("and only once", n == 1, n)
 
+    # Samsung saves JPGs in another folder.
+    adb("mkdir -p /sdcard/DCIM/Screenshots; screencap -p /sdcard/DCIM/Screenshots/Screenshot_20261227_210801_One_UI_Home.jpg"); t0 = time.time()
+    adb("content call --uri content://media --method scan_file --arg /sdcard/DCIM/Screenshots/Screenshot_20261227_210801_One_UI_Home.jpg")
+    e = h.body("clip", 20, t0, kind="image", shot=True)
+    check("a screenshot in Samsung's folder goes too", e, "" if e else adb("logcat -d -s yeet:* | tail -8"))
+    t0 = time.time(); adb("mkdir -p /sdcard/DCIM/Camera; cp /sdcard/DCIM/Screenshots/*.jpg /sdcard/DCIM/Camera/20261227_1.jpg; content call --uri content://media --method scan_file --arg /sdcard/DCIM/Camera/20261227_1.jpg")
+    check("an ordinary photo doesn't", not h.body("clip", 8, t0, kind="image"), adb("logcat -d -s yeet:* | tail -8"))
+
     # ---- clipboard, laptop to phone, app in the background ----
     h.tell({"k": "clip", "kind": "text", "text": "hello-from-laptop"}); time.sleep(1)
 

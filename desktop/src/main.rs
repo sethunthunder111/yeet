@@ -3,6 +3,7 @@
 mod clip;
 mod codes;
 mod hotspot;
+mod net;
 mod toast;
 mod usb;
 
@@ -68,6 +69,11 @@ struct Live {
     ringing: bool,
     /// How file data travels right now, if not over the shared network.
     route: Option<String>,
+    /// Why the cable or the hotspot isn't used, in words for a person.
+    cable_why: Option<String>,
+    spot_why: Option<String>,
+    phone_net: Option<String>,
+    began: HashMap<String, Instant>,
 }
 
 #[derive(Default)]
@@ -77,6 +83,8 @@ struct Usb {
     /// Peer and device, while the phone checks its side.
     trying: Option<(String, String)>,
     using: Option<(String, String)>,
+    /// What the phone says of its port: data comes through, and files are allowed.
+    port: Option<(bool, bool)>,
 }
 
 #[derive(Default)]
@@ -88,6 +96,8 @@ struct Direct {
     joined: bool,
     gone: Option<String>,
     rest: Option<Instant>,
+    /// How long it took from asking for a hotspot to files using it.
+    took: Option<Duration>,
 }
 
 struct Shared {
@@ -147,7 +157,7 @@ impl Shared {
             .collect();
         json!({
             "peers": peers, "notes": l.notes, "icons": l.icons, "transfers": l.transfers, "code": l.code,
-            "pair_error": l.pair_error, "clip": l.clip, "ringing": l.ringing, "route": l.route, "settings": self.settings(),
+            "pair_error": l.pair_error, "clip": l.clip, "ringing": l.ringing, "route": l.route, "tips": [&l.cable_why, &l.spot_why], "phone_net": l.phone_net, "settings": self.settings(),
         })
     }
     fn push_clip(&self, c: Clip) -> bool {
@@ -162,6 +172,16 @@ impl Shared {
     }
 }
 
+#[cfg(windows)]
+fn clock() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:02}-{:02} {:02}:{:02}:{:02}", t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+#[cfg(not(windows))]
+fn clock() -> String {
+    format!("{}", now() / 1000)
+}
+
 /// What the connection did, for when something needs looking into. Never what was in a message, a copy or a file.
 fn trail(s: &App, line: &str) {
     use std::io::Write;
@@ -169,7 +189,7 @@ fn trail(s: &App, line: &str) {
         let _ = fs::remove_file(&s.log);
     }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&s.log) {
-        let _ = writeln!(f, "{} {line}", now() / 1000);
+        let _ = writeln!(f, "{} {line}", clock());
     }
 }
 
@@ -199,6 +219,14 @@ fn watch_usb(h: AppHandle, s: App) {
             seen = now_in;
             continue;
         }
+        if now_in != seen {
+            trail(&s, &format!("cable: Windows shows {}", if now_in.is_empty() { "no phone".into() } else { now_in.iter().map(|d| usb::name(d)).collect::<Vec<_>>().join(", ") }));
+        }
+        if now_in.is_empty() {
+            let port = s.cable.lock().unwrap().port;
+            // The phone sees a computer at the other end, so the cable is fine.
+            tell_why(&h, &s, port.filter(|p| p.0 && !on.is_empty()).map(|_| "The cable is in, but the phone is only charging. Pull down its notifications, tap the USB one and pick Transferring files."));
+        }
         for dev in &now_in {
             if skip.get(dev).is_some_and(|t| Instant::now() < *t) && seen.contains(dev) {
                 continue;
@@ -207,8 +235,11 @@ fn watch_usb(h: AppHandle, s: App) {
                 continue;
             }
             match usb::Phone::open(dev) {
-                Ok(Some((who, phone))) => {
-                    let Some(peer) = on.iter().find(|p| who.len() == 16 && p.starts_with(&who)).cloned() else { continue };
+                Ok(Ok((who, phone))) => {
+                    let Some(peer) = on.iter().find(|p| who.len() == 16 && p.starts_with(&who)).cloned() else {
+                        say(&s, "cable: that's another phone than the one that's connected".into());
+                        continue;
+                    };
                     // Prove it works before files depend on it.
                     let test = yeet_core::cable::new_name();
                     if let Err(e) = yeet_core::cable::Shelf::put(&phone, &test, b"hello") {
@@ -227,15 +258,35 @@ fn watch_usb(h: AppHandle, s: App) {
                     skip.insert(dev.clone(), Instant::now() + Duration::from_secs(60));
                 }
                 // Nothing to see until the person presses Allow on the phone. Look again soon.
-                Ok(None) => say(&s, "cable: something is plugged in, but it shows no Yeet folder. Was Allow pressed on the phone?".into()),
+                Ok(Err(why)) => {
+                    say(&s, format!("cable: {} opened, but {}", usb::name(dev), match &why { usb::Missing::Storage => "it shows no storage. Allow hasn't been pressed on the phone, or it's set to charge only".into(), usb::Missing::Folder(f) => f.clone() }));
+                    tell_why(&h, &s, Some(match why {
+                        usb::Missing::Storage => "The cable is in, but the phone isn't sharing its files. Unlock it and press Allow, or pull down its notifications, tap the USB one and pick Transferring files.",
+                        usb::Missing::Folder(_) => "The cable is in and the phone shares its files, but Yeet's folder isn't there. Open Yeet on the phone once, then plug the cable in again.",
+                    }));
+                    skip.insert(dev.clone(), Instant::now() + Duration::from_secs(5));
+                }
                 Err(e) => {
-                    say(&s, format!("cable: Windows can't open the device: {e}"));
+                    say(&s, format!("cable: Windows can't open {}: {e}", usb::name(dev)));
+                    tell_why(&h, &s, Some("The cable is in, but Windows can't open the phone. Unplug it, unlock the phone and plug it in again."));
                     skip.insert(dev.clone(), Instant::now() + Duration::from_secs(20));
                 }
             }
         }
         seen = now_in;
     }
+}
+
+/// The same words on both screens, once.
+fn tell_why(h: &AppHandle, s: &App, why: Option<&str>) {
+    let mut l = s.live.lock().unwrap();
+    if l.cable_why.as_deref() == why {
+        return;
+    }
+    l.cable_why = why.map(Into::into);
+    drop(l);
+    s.e().send_app(None, json!({"k": "cable_why", "text": why.unwrap_or("")}), vec![]);
+    refresh(h);
 }
 
 fn drop_cable(h: &AppHandle, s: &App, why: &str) {
@@ -254,8 +305,19 @@ fn drop_cable(h: &AppHandle, s: &App, why: &str) {
     }
 }
 
-/// Batches with more than this left are worth a hotspot of their own. Smaller ones are done before it's up.
-const WORTH_IT: u64 = 100_000_000;
+/// Files start on the shared network at once. A hotspot is worth it when they'd still be busy by the time it's up.
+/// Both numbers are measured: the speed right now, and how long the last hotspot took.
+fn worth_a_hotspot(s: &App, t: &TransferInfo) -> bool {
+    if t.state != "moving" {
+        return false;
+    }
+    if std::env::var_os("YEET_EAGER").is_some() {
+        return true;
+    }
+    let since = *s.live.lock().unwrap().began.entry(t.id.clone()).or_insert_with(Instant::now);
+    let up = s.direct.lock().unwrap().took.unwrap_or(Duration::from_secs(8));
+    since.elapsed() > Duration::from_secs(2) && t.total.saturating_sub(t.bytes) / t.rate.max(1) > up.as_secs()
+}
 
 /// Bring up the laptop's hotspot next to a running transfer, watch it, take it down. The files keep
 /// moving over the shared network meanwhile, and go back to it if anything here fails.
@@ -265,7 +327,17 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
     }
     {
         let mut d = s.direct.lock().unwrap();
-        if d.busy || !d.able.contains(&peer) || d.rest.is_some_and(|t| Instant::now() < t) {
+        if d.busy || d.rest.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        if !d.able.contains(&peer) {
+            drop(d);
+            let w = "Files could go faster over a hotspot. Open Yeet on your phone and press Allow under Faster files over a hotspot.";
+            let new = s.live.lock().unwrap().spot_why.replace(w.into()).as_deref() != Some(w);
+            if new {
+                trail(s, "no hotspot: the phone hasn't allowed it");
+                refresh(h);
+            }
             return;
         }
         d.busy = true;
@@ -277,11 +349,17 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
         let best = |s: &App| s.live.lock().unwrap().transfers.iter().filter(|t| t.state == "moving").map(|t| t.rate).max().unwrap_or(0);
         let why = (|| -> Result<(), String> {
             let net = hotspot::online();
+            let asked = Instant::now();
+            trail(&s, &format!("starting a hotspot, laptop on {}", net::describe()));
             let spot = hotspot::start()?;
-            let (ssid, pass) = (spot.ssid.clone(), spot.pass.clone());
+            let (ssid, pass, five) = (spot.ssid.clone(), spot.pass.clone(), spot.five);
+            let kind = if five { "5 GHz" } else { "2.4 GHz" };
+            if let Some(n) = &spot.note {
+                trail(&s, &format!("not a 5 GHz hotspot: {n}"));
+            }
             s.direct.lock().unwrap().spot = Some(spot);
-            trail(&s, "hotspot up on 5 GHz");
-            s.e().send_app(Some(&peer), json!({"k": "direct", "ssid": ssid, "pass": pass, "port": s.e().port()}), vec![]);
+            trail(&s, &format!("{kind} hotspot up after {:.1} s", asked.elapsed().as_secs_f32()));
+            s.e().send_app(Some(&peer), json!({"k": "direct", "ssid": ssid, "pass": pass, "port": s.e().port(), "five": five}), vec![]);
             let begun = Instant::now();
             let (mut quiet, mut cut, mut before, mut on) = (0, 0, 0, None::<Instant>);
             loop {
@@ -298,7 +376,9 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
                     if d.joined && on.is_none() {
                         on = Some(Instant::now());
                         before = best(&s);
-                        trail(&s, &format!("phone joined, was at {} MB/s", before / 1_000_000));
+                        d.took = Some(asked.elapsed());
+                        s.live.lock().unwrap().route = Some(format!("{kind} hotspot"));
+                        trail(&s, &format!("phone joined after {:.1} s, was at {} KB/s", asked.elapsed().as_secs_f32(), before / 1000));
                     }
                 }
                 cut = if net && !hotspot::online() { cut + 1 } else { 0 };
@@ -310,14 +390,15 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
                 }
                 if on.is_some_and(|t| t.elapsed().as_secs() == 8) {
                     let r = best(&s);
-                    trail(&s, &format!("over the hotspot: {} MB/s", r / 1_000_000));
-                    if r > 0 && r < before / 10 * 8 {
+                    trail(&s, &format!("over the hotspot: {} KB/s", r / 1000));
+                    let still = s.live.lock().unwrap().transfers.iter().any(|t| t.state == "moving");
+                    if still && r < before / 10 * 8 {
                         return Err("the normal Wi-Fi was faster".into());
                     }
                 }
                 let moving = s.live.lock().unwrap().transfers.iter().any(|t| ["moving", "waiting"].contains(&t.state));
                 quiet = if moving { 0 } else { quiet + 1 };
-                if quiet >= 8 {
+                if quiet >= 15 {
                     return Ok(());
                 }
             }
@@ -334,12 +415,13 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
         if !wired {
             s.live.lock().unwrap().route = None;
         }
+        s.live.lock().unwrap().spot_why = why.as_ref().err().map(|e| format!("Files went over the Wi-Fi. The hotspot didn't work: {e}."));
         trail(&s, &match &why { Ok(()) => "hotspot off, files are done".into(), Err(e) => format!("no hotspot: {e}") });
         let mut d = s.direct.lock().unwrap();
         d.busy = false;
         d.joined = false;
         // Don't keep trying what just failed.
-        d.rest = why.is_err().then(|| Instant::now() + Duration::from_secs(600));
+        d.rest = why.is_err().then(|| Instant::now() + Duration::from_secs(180));
         drop(d);
         refresh(&h);
     });
@@ -364,21 +446,28 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
     match e {
         Event::Transfer(t) => {
             let ended = ["done", "failed", "stopped"].contains(&t.state);
-            {
+            let first = {
                 let mut l = s.live.lock().unwrap();
+                let first = !l.transfers.iter().any(|x| x.id == t.id && x.sending == t.sending);
                 match l.transfers.iter_mut().find(|x| x.id == t.id && x.sending == t.sending) {
                     Some(x) => *x = t.clone(),
                     None => l.transfers.push_front(t.clone()),
                 }
                 l.transfers.truncate(40);
-            }
+                first
+            };
             let _ = h.emit("transfer", &t);
-            if t.state == "moving" && t.total.saturating_sub(t.bytes) > WORTH_IT && s.settings().direct {
+            if s.settings().direct && worth_a_hotspot(&s, &t) {
                 go_direct(h, &s, t.peer.clone());
             }
-            if ended && t.total > 5_000_000 {
-                let how = s.live.lock().unwrap().route.clone().unwrap_or("shared network".into());
-                trail(&s, &format!("{} {} MB, {}, {} MB/s, {how}", if t.sending { "sent" } else { "got" }, t.total / 1_000_000, t.state, t.total / t.ms.max(1) / 1000));
+            let way = |s: &App| s.live.lock().unwrap().route.clone().unwrap_or("the shared network".into());
+            if first {
+                trail(&s, &format!("{} {} files, {} KB, over {}, laptop on {}", if t.sending { "sending" } else { "getting" }, t.files, t.total / 1000, way(&s), net::describe()));
+            }
+            if ended {
+                s.live.lock().unwrap().began.remove(&t.id);
+                let how = match (t.state, &t.error) { ("stopped", None) => "stopped on this laptop".to_string(), (x, Some(e)) => format!("{x} {e}"), (x, None) => x.into() };
+                trail(&s, &format!("{} {} of {} KB in {} s ({} KB/s), {how}, at the end over {}", if t.sending { "sent" } else { "got" }, t.bytes / 1000, t.total / 1000, t.ms / 1000, t.bytes / t.ms.max(1), way(&s)));
             }
             if ended {
                 refresh(h);
@@ -419,7 +508,7 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
             let mut l = s.live.lock().unwrap();
             l.notes.retain(|n| n.peer != id);
         }
-        Event::Online { .. } => trail(&s, "phone connected"),
+        Event::Online { .. } => trail(&s, &format!("phone connected, laptop on {}", net::describe())),
         Event::RouteLost { .. } if s.cable.lock().unwrap().using.is_some() => drop_cable(h, &s, "it stopped answering"),
         Event::RouteLost { .. } => s.direct.lock().unwrap().gone = Some("the phone lost the hotspot".into()),
         Event::App { id, body } => on_message(h, &s, id, body, blob),
@@ -433,17 +522,29 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
         "clip" => {
             let asked = m["manual"].as_bool().unwrap_or(false);
             if !asked && !s.settings().clipboard {
+                trail(s, "a copy from the phone was ignored: clipboard sync is off here");
                 return;
             }
-            if m["kind"] == "image" {
-                if s.clip.set_image(&blob) {
+            let secret = m["private"] == true;
+            let (what, ok) = if m["kind"] == "image" {
+                let what = if m["shot"] == true { "screenshot" } else { "picture" };
+                let ok = s.clip.set_image(&blob);
+                if ok {
                     s.note_clip(false, if m["shot"] == true { "shot" } else { "image" }, "");
                 }
+                (what, ok)
             } else {
                 let t = str("text");
-                if s.clip.set_text(&t) {
-                    s.note_clip(false, "text", &t);
+                let ok = if secret { s.clip.set_secret(&t) } else { s.clip.set_text(&t) };
+                if ok {
+                    s.note_clip(false, "text", if secret { "a private copy" } else { &t });
                 }
+                ("text", ok)
+            };
+            let line = format!("{what} from the phone, {} KB, {}", blob.len() / 1000, if ok { "is on the clipboard" } else { "couldn't be put on the clipboard" });
+            trail(s, &line);
+            if what == "screenshot" {
+                s.e().send_app(Some(&id), json!({"k": "took", "text": line}), vec![]);
             }
         }
         "notif" => {
@@ -505,6 +606,19 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
             let mut d = s.direct.lock().unwrap();
             if m["on"] == true { d.able.insert(id) } else { d.able.remove(&id) };
         }
+        "net" => {
+            let t: String = str("text").chars().filter(|c| !c.is_control()).take(160).collect();
+            trail(s, &format!("phone on {t}"));
+            s.live.lock().unwrap().phone_net = Some(t);
+        }
+        "usb" => {
+            let (power, data, files, open) = (m["power"] == true, m["data"] == true, m["files"] == true, m["open"] == true);
+            trail(s, &format!("phone's USB port: power={power} data={data} files={files} allowed={open}"));
+            s.cable.lock().unwrap().port = Some((data, files && open));
+            if !data {
+                s.live.lock().unwrap().cable_why = None;
+            }
+        }
         "can_cable" => {
             s.cable.lock().unwrap().able.insert(id);
         }
@@ -515,7 +629,10 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
                 c.using = Some(t);
                 drop(c);
                 s.e().set_cable(&id, p);
-                s.live.lock().unwrap().route = Some("USB cable".into());
+                let mut l = s.live.lock().unwrap();
+                l.route = Some("USB cable".into());
+                l.cable_why = None;
+                drop(l);
                 trail(s, "cable on");
             }
         }
@@ -530,7 +647,6 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
                 d.joined = true;
                 drop(d);
                 s.e().set_fast(&id, None);
-                s.live.lock().unwrap().route = Some("5 GHz hotspot".into());
             }
         }
         "direct_no" => {
@@ -741,7 +857,7 @@ fn ring(s: State<App>, on: bool) -> Result<(), String> {
 }
 #[tauri::command]
 fn show_log(s: State<App>) {
-    trail(s.inner(), "log opened");
+    trail(s.inner(), &format!("log opened, laptop on {}, phone on {}", net::describe(), s.live.lock().unwrap().phone_net.clone().unwrap_or("?".into())));
     reveal(&s.log);
 }
 #[tauri::command]
@@ -833,6 +949,7 @@ fn main() {
             toast::register(APP, &icon_png);
             let (h9, s9) = (h.clone(), app.clone());
             std::thread::spawn(move || watch_usb(h9, s9));
+            trail(&app, &format!("Yeet {} started, laptop on {}", env!("CARGO_PKG_VERSION"), net::describe()));
             // One of ours, left on by a crash or a power cut.
             std::thread::spawn(hotspot::tidy);
 

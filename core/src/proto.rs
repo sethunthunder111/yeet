@@ -61,7 +61,13 @@ pub enum Msg {
     Done { id: String },
     Stop { id: String, why: String },
     /// Clipboard, notifications and the rest. The engine only carries these.
-    App { body: serde_json::Value },
+    /// `n` asks for an answer. Without one it is sent again on the next connection.
+    App {
+        body: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        n: Option<u64>,
+    },
+    AppOk { n: u64 },
 }
 
 pub struct Frame {

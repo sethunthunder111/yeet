@@ -1,5 +1,7 @@
 package app.carry.sync
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import java.io.File
 
 /**
@@ -9,6 +11,16 @@ import java.io.File
 object Cable {
     @Volatile var on = false
         private set
+    /** What the laptop says is in the way, in words for a person. */
+    var problem by androidx.compose.runtime.mutableStateOf<String?>(null)
+
+    /** Tell the laptop what the port looks like, so either side can say what's missing. */
+    fun report() {
+        val u = Net.usb()
+        Trail.once("usb", "usb: $u")
+        if (!u.data) problem = null
+        Link.tell(obj("k" to "usb", "power" to u.power, "data" to u.data, "files" to u.files, "open" to u.open))
+    }
 
     /** Our own folder in Android/media: ours to read whoever wrote into it, and visible over USB. */
     private fun dir(): File? = Link.app.externalMediaDirs.firstOrNull()?.let { File(it, "cable") }
@@ -25,10 +37,11 @@ object Cable {
         }.onFailure { Trail.add("cable folder: ${it.message}") }
     }
 
-    fun offer() { if (dir()?.isDirectory == true) Link.tell(obj("k" to "can_cable")) }
+    fun offer() { if (dir()?.isDirectory == true) Link.tell(obj("k" to "can_cable")) else Trail.add("cable: this phone gives no folder for it"); report() }
 
     /** The laptop left a test file. If we can read it, files go this way. */
     fun begin(from: String, test: String) {
+        Trail.add("cable: the laptop found this phone")
         val d = dir() ?: return no("no folder")
         if (!Regex("pack-[0-9a-f]{16}").matches(test)) return
         val f = File(d, test)
@@ -42,6 +55,8 @@ object Cable {
         Direct.leave()
         runCatching { Core.ask(obj("do" to "cable", "id" to from, "dir" to d.path)) }.onFailure { return no(it.message ?: "refused") }
         on = true
+        problem = null
+        Link.main.post { Link.usbTick++ }
         Trail.add("cable on")
         Link.tell(obj("k" to "cable_ok"))
     }

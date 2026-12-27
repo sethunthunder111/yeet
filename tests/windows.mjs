@@ -15,7 +15,7 @@ let failed = 0;
 const check = (name, ok, extra = "") => { console.log(`${ok ? "PASS" : "FAIL"}  ${name}${extra ? "  " + extra : ""}`); if (!ok) failed++; };
 const until = async (f, ms = 8000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) return null; await sleep(150); } };
 
-const app = spawn(exe, [], { env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333" }, stdio: "inherit" });
+const app = spawn(exe, [], { env: { ...process.env, YEET_EAGER: "1", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333" }, stdio: "inherit" });
 app.on("exit", (c, s) => console.log("app ended", c, s));
 const desktop = (f) => ps(`Add-Type -A System.Windows.Forms,System.Drawing; $s=[Windows.Forms.SystemInformation]::VirtualScreen; $b=New-Object Drawing.Bitmap $s.Width,$s.Height; [Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save('${join(process.cwd(), out, f)}')`);
 
@@ -68,6 +68,9 @@ ps("Add-Type -A System.Windows.Forms; $d=New-Object Windows.Forms.DataObject; $d
 await sleep(1500);
 check("a copy marked private by a password manager stays on the laptop", !seen.some((e) => e.body?.k === "clip"));
 
+tell({ k: "clip", kind: "text", text: "480 915", private: true });
+check("a private copy from the phone stays out of the clipboard history", !!(await until(() => ps("Get-Clipboard") === "480 915")) && ps("Add-Type -A System.Windows.Forms; [Windows.Forms.Clipboard]::GetDataObject().GetFormats($false) -join ','").includes("CanIncludeInClipboardHistory"));
+
 // Notifications.
 tell({ k: "notif", key: "a", app: "WhatsApp", pkg: "com.whatsapp", title: "Amma", text: "Lunch? <b>&\"'", reply: 0 }, join(process.cwd(), "desktop/icons/32x32.png"));
 tell({ k: "notif", key: "b", app: "Messages", pkg: "com.sms", title: "Google", text: "G-482913 is your Google verification code." });
@@ -95,7 +98,7 @@ const dir = join(process.env.USERPROFILE, "Downloads", "Yeet");
 check("1 GB phone to laptop, same bytes", e?.state === "done" && (await hash(big)) === (await hash(join(dir, "movie.bin"))), `${Math.round(e?.total / e?.ms / 1000)} MB/s on this one machine`);
 const trail = () => ps("Get-Content -Raw (Join-Path $env:APPDATA 'app.carry.sync\\connection.log')");
 check("a hotspot this machine can't make is given up on, files unharmed", !!(await until(() => /no hotspot: /.test(trail()), 60000)), trail().split("\n").filter((l) => /hotspot/.test(l)).join(" | "));
-check("the connection log holds nothing private", !/Lunch|482913|movie|from the laptop/.test(trail()));
+check("the connection log holds nothing private", !/Lunch|482913|480 915|movie|from the laptop/.test(trail()));
 seen.length = 0;
 spawn(exe, [big]); // What "Send to > Yeet" does.
 e = await got((e) => e.e === "transfer" && !e.sending && ["done", "failed"].includes(e.state), 60000);

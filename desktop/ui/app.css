@@ -32,6 +32,7 @@ aside :focus-visible{outline-color:var(--court)}
 h1,h2{font-stretch:62%;font-weight:800;line-height:.95;letter-spacing:-.005em;background:var(--court);padding:.06em .18em}
 h1{font-size:clamp(34px,6.600vw,68px);overflow-wrap:anywhere}
 h2{font-size:clamp(28px,4.600vw,48px)}
+#tip{background:var(--court);padding:4px 10px;margin-top:6px;max-width:44ch;font-size:13px;line-height:1.4;text-align:center}
 #phone-line{background:var(--court);padding:2px 10px;font-weight:500;margin-top:2px}
 .row{display:flex;gap:10px;margin-top:14px}
 .solid,.paint{border-radius:4px;padding:9px 16px;font-weight:650;white-space:nowrap}

@@ -4,6 +4,10 @@
 pub struct Spot {
     pub ssid: String,
     pub pass: String,
+    /// 5 GHz, or whatever the card can do.
+    pub five: bool,
+    /// Why it isn't 5 GHz.
+    pub note: Option<String>,
     #[cfg(windows)]
     before: Option<(String, String, windows::Networking::NetworkOperators::TetheringWiFiBand)>,
 }
@@ -42,25 +46,42 @@ mod imp {
         }
         let c = m.GetCurrentAccessPointConfiguration().map_err(w)?;
         let before = (|| Ok::<_, windows::core::Error>((c.Ssid()?.to_string(), c.Passphrase()?.to_string(), c.Band()?)))().ok();
-        if !c.IsBandSupported(TetheringWiFiBand::FiveGigahertz).unwrap_or(false) {
-            return Err("5 GHz isn't possible right now".into());
+        let five = c.IsBandSupported(TetheringWiFiBand::FiveGigahertz).unwrap_or(false);
+        let mut s = Spot { ssid: format!("DIRECT-yt-Yeet-{}", word(4)), pass: word(16), five, note: None, before };
+        if five {
+            match go(&m, &s) {
+                Ok(()) => return Ok(s),
+                Err(e) => s.note = Some(format!("5 GHz didn't start: {e}")),
+            }
+        } else {
+            s.note = Some("this laptop can't make a 5 GHz one while its own Wi-Fi is as it is now".into());
         }
-        let s = Spot { ssid: format!("DIRECT-yt-Yeet-{}", word(4)), pass: word(16), before };
+        // Skipping the router helps on any band. If it turns out slower, the files go back.
+        s.five = false;
+        go(&m, &s).map(|()| ()).map_err(|e| {
+            stop(&s);
+            format!("{e}. {}", s.note.clone().unwrap_or_default())
+        })?;
+        Ok(s)
+    }
+
+    fn go(m: &NetworkOperatorTetheringManager, s: &Spot) -> Result<(), String> {
+        let w = |e: windows::core::Error| format!("Windows refused: {}", e.message());
+        let c = m.GetCurrentAccessPointConfiguration().map_err(w)?;
         c.SetSsid(&HSTRING::from(&s.ssid)).map_err(w)?;
         c.SetPassphrase(&HSTRING::from(&s.pass)).map_err(w)?;
-        c.SetBand(TetheringWiFiBand::FiveGigahertz).map_err(w)?;
+        c.SetBand(if s.five { TetheringWiFiBand::FiveGigahertz } else { TetheringWiFiBand::Auto }).map_err(w)?;
         m.ConfigureAccessPointAsync(&c).and_then(|a| a.get()).map_err(w)?;
-        let r = m.StartTetheringAsync().and_then(|a| a.get()).map_err(w);
-        match r.and_then(|r| r.Status().map_err(w)) {
-            Ok(TetheringOperationStatus::Success) => Ok(s),
-            Ok(x) => {
-                stop(&s);
-                Err(format!("Windows couldn't start the hotspot (code {})", x.0))
-            }
-            Err(e) => {
-                stop(&s);
-                Err(e)
-            }
+        let r = m.StartTetheringAsync().and_then(|a| a.get()).map_err(w)?;
+        match r.Status().map_err(w)? {
+            TetheringOperationStatus::Success => Ok(()),
+            x => Err(match x {
+                TetheringOperationStatus::WiFiDeviceOff => "the laptop's Wi-Fi is off".into(),
+                TetheringOperationStatus::OperationInProgress => "Windows is still busy with the last one".into(),
+                TetheringOperationStatus::RadioRestriction => "another use of the Wi-Fi card is in the way".into(),
+                TetheringOperationStatus::BandInterference => "the band is in use by something else".into(),
+                x => format!("Windows said no (code {})", x.0),
+            }),
         }
     }
 
@@ -93,7 +114,7 @@ mod imp {
 mod imp {
     use super::*;
     pub fn start() -> Result<Spot, String> {
-        let _ = Spot { ssid: word(4), pass: word(16) };
+        let _ = Spot { ssid: word(4), pass: word(16), five: false, note: None };
         Err("only on Windows".into())
     }
     pub fn stop(_: &Spot) {}

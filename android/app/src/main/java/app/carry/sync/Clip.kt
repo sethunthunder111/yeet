@@ -20,6 +20,7 @@ object Clip {
     private val cm get() = Link.app.getSystemService(ClipboardManager::class.java)
     /** What we last sent or received, so it doesn't bounce back. */
     @Volatile private var last = 0
+    private var skipped = 0L
 
     fun put(m: JSONObject, blob: ByteArray?) {
         val clip = if (m.optString("kind") == "image") {
@@ -44,7 +45,16 @@ object Clip {
     fun push(auto: Boolean): Sent {
         val c = runCatching { cm.primaryClip }.getOrNull() ?: return Sent.EMPTY
         if (c.itemCount == 0) return Sent.EMPTY
-        if (auto && c.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true) return Sent.SAME
+        val secret = c.description.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true
+        if (auto && secret && !Link.prefs.getBoolean("private", false)) {
+            // Once per copy. This is read several times.
+            if (c.description.timestamp != skipped) {
+                skipped = c.description.timestamp
+                Trail.add("a private copy stayed on this phone")
+                LinkService.instance?.keptPrivate()
+            }
+            return Sent.SAME
+        }
         val item = c.getItemAt(0)
         val u = item.uri
         if (u != null && u.scheme == "content") {
@@ -60,10 +70,10 @@ object Clip {
         val t = item.coerceToText(Link.app)?.toString() ?: ""
         if (t.isEmpty()) return Sent.EMPTY
         if (auto && t.hashCode() == last) return Sent.SAME
-        return if (text(t, !auto)) { last = t.hashCode(); Sent.YES } else Sent.OFFLINE
+        return if (text(t, !auto, secret)) { last = t.hashCode(); Sent.YES } else Sent.OFFLINE
     }
 
-    fun text(t: String, manual: Boolean) = Link.tell(obj("k" to "clip", "kind" to "text", "text" to t, "manual" to manual))
+    fun text(t: String, manual: Boolean, secret: Boolean = false) = Link.tell(obj("k" to "clip", "kind" to "text", "text" to t, "manual" to manual, "private" to secret))
 
     /** Any picture as PNG, which is what the laptop's clipboard wants. */
     fun picture(u: Uri): ByteArray? = runCatching {

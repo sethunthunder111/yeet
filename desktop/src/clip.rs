@@ -81,6 +81,22 @@ impl Clipboard {
         patient(|| arboard::Clipboard::new().ok()?.set_text(t).ok()).is_some()
     }
 
+    /// Something the phone's app marked as private. Stays out of Windows' clipboard history and cloud.
+    pub fn set_secret(&self, t: &str) -> bool {
+        *self.last.lock().unwrap() = Some(sig_text(t));
+        patient(|| {
+            let mut c = arboard::Clipboard::new().ok()?;
+            let s = c.set();
+            #[cfg(windows)]
+            let s = {
+                use arboard::SetExtWindows;
+                s.exclude_from_cloud().exclude_from_history()
+            };
+            s.text(t).ok()
+        })
+        .is_some()
+    }
+
     pub fn set_image(&self, bytes: &[u8]) -> bool {
         let Some((w, h, rgba)) = decode(bytes) else { return false };
         *self.last.lock().unwrap() = Some(sig_image(w, h, &rgba));

@@ -8,6 +8,14 @@ use yeet_core::cable::Shelf;
 #[cfg(windows)]
 const PATH: [&str; 4] = ["Android", "media", "app.carry.sync", "cable"];
 
+/// Why a device that opened is of no use.
+#[derive(Debug)]
+pub enum Missing {
+    /// It shows no storage, or an empty one: nobody pressed Allow yet, or it only charges.
+    Storage,
+    Folder(String),
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -58,6 +66,24 @@ mod imp {
         }
     }
 
+    /// Like "Galaxy A06". For the log.
+    pub fn name(id: &str) -> String {
+        com();
+        unsafe {
+            let Ok(m) = CoCreateInstance::<_, IPortableDeviceManager>(&PortableDeviceManager, None, CLSCTX_INPROC_SERVER) else { return String::new() };
+            let id = HSTRING::from(id);
+            let mut b = [0u16; 128];
+            let mut n = b.len() as u32;
+            if m.GetDeviceFriendlyName(&id, PWSTR(b.as_mut_ptr()), &mut n).is_err() {
+                n = b.len() as u32;
+                if m.GetDeviceDescription(&id, PWSTR(b.as_mut_ptr()), &mut n).is_err() {
+                    return "no name".into();
+                }
+            }
+            String::from_utf16_lossy(&b).trim_end_matches('\0').chars().filter(|c| !c.is_control()).take(40).collect()
+        }
+    }
+
     pub struct Phone {
         _dev: IPortableDevice,
         content: IPortableDeviceContent,
@@ -94,9 +120,9 @@ mod imp {
     }
 
     impl Phone {
-        /// Err: can't be opened. Ok(None): opened, but no Yeet there, or the phone hasn't allowed access yet.
+        /// Err: can't be opened. Ok(Err): opened, but no Yeet there, with what was missing.
         /// Otherwise the start of the phone's id, as its app left it, and the phone.
-        pub fn open(id: &str) -> io::Result<Option<(String, Self)>> {
+        pub fn open(id: &str) -> io::Result<Result<(String, Self), Missing>> {
             com();
             unsafe {
                 let info: IPortableDeviceValues = CoCreateInstance(&PortableDeviceValues, None, CLSCTX_INPROC_SERVER).map_err(bad)?;
@@ -109,20 +135,31 @@ mod imp {
                 let dev: IPortableDevice = CoCreateInstance(&PortableDeviceFTM, None, CLSCTX_INPROC_SERVER).map_err(bad)?;
                 dev.Open(&HSTRING::from(id), &info).map_err(bad)?;
                 let content = dev.Content().map_err(bad)?;
-                'store: for (_, store) in children(&content, &HSTRING::from("DEVICE")).map_err(bad)? {
-                    let mut at = store;
+                let mut lost = Missing::Storage;
+                'store: for (name, store) in children(&content, &HSTRING::from("DEVICE")).map_err(bad)? {
+                    let (mut at, mut path) = (store, name);
                     for want in PATH {
-                        match children(&content, &at).map_err(bad)?.into_iter().find(|c| c.0 == want) {
+                        let here = children(&content, &at).map_err(bad)?;
+                        let n = here.len();
+                        match here.into_iter().find(|c| c.0.eq_ignore_ascii_case(want)) {
                             Some(c) => at = c.1,
-                            None => continue 'store,
+                            None => {
+                                if n == 0 && path.find('/').is_none() {
+                                    continue 'store;
+                                }
+                                lost = Missing::Folder(format!("{path} has {n} things in it, but no {want}"));
+                                continue 'store;
+                            }
                         }
+                        path = format!("{path}/{want}");
                     }
                     let who = children(&content, &at).map_err(bad)?.into_iter().find_map(|c| c.0.strip_prefix("id-").map(String::from));
                     if let Some(w) = who {
-                        return Ok(Some((w, Phone { _dev: dev, content, folder: at })));
+                        return Ok(Ok((w, Phone { _dev: dev, content, folder: at })));
                     }
+                    lost = Missing::Folder(format!("{path} has no id file"));
                 }
-                Ok(None)
+                Ok(Err(lost))
             }
         }
     }
@@ -200,10 +237,13 @@ mod imp {
     pub fn plugged() -> Vec<String> {
         vec![]
     }
+    pub fn name(_: &str) -> String {
+        String::new()
+    }
     pub struct Phone;
     impl Phone {
-        pub fn open(_: &str) -> io::Result<Option<(String, Self)>> {
-            Ok(None)
+        pub fn open(_: &str) -> io::Result<Result<(String, Self), Missing>> {
+            Ok(Err(Missing::Storage))
         }
     }
     impl Shelf for Phone {
@@ -216,4 +256,4 @@ mod imp {
     }
 }
 
-pub use imp::{plugged, Phone};
+pub use imp::{name, plugged, Phone};

@@ -122,14 +122,17 @@ struct Cable {
     up: Arc<AtomicBool>,
     moved: Arc<AtomicU64>,
     slow: Arc<AtomicBool>,
+    /// Bytes per second through the whole cable, each way. 0: as fast as it goes.
+    rate: Arc<AtomicU64>,
     socks: Arc<Mutex<Vec<std::net::TcpStream>>>,
 }
 impl Cable {
     fn to(target: u16) -> Self {
         use std::{io::*, net::*};
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let c = Cable { port: l.local_addr().unwrap().port(), up: Arc::new(true.into()), moved: Default::default(), slow: Default::default(), socks: Default::default() };
-        let (up, moved, socks, slow) = (c.up.clone(), c.moved.clone(), c.socks.clone(), c.slow.clone());
+        let c = Cable { port: l.local_addr().unwrap().port(), up: Arc::new(true.into()), moved: Default::default(), slow: Default::default(), rate: Default::default(), socks: Default::default() };
+        let (up, moved, socks, slow, rate) = (c.up.clone(), c.moved.clone(), c.socks.clone(), c.slow.clone(), c.rate.clone());
+        let due = [Arc::new(Mutex::new(Instant::now())), Arc::new(Mutex::new(Instant::now()))];
         std::thread::spawn(move || {
             for a in l.incoming().flatten() {
                 if !up.load(SeqCst) {
@@ -137,11 +140,21 @@ impl Cable {
                 }
                 let Ok(b) = TcpStream::connect(("127.0.0.1", target)) else { continue };
                 socks.lock().unwrap().extend([a.try_clone().unwrap(), b.try_clone().unwrap()]);
-                for (mut r, mut w) in [(a.try_clone().unwrap(), b.try_clone().unwrap()), (b, a)] {
+                for (k, (mut r, mut w)) in [(a.try_clone().unwrap(), b.try_clone().unwrap()), (b, a)].into_iter().enumerate() {
+                    let (rate, due) = (rate.clone(), due[k].clone());
                     let (moved, slow) = (moved.clone(), slow.clone());
                     std::thread::spawn(move || {
-                        let mut buf = vec![0; 65536];
+                        let mut buf = vec![0; 16384];
                         while let Ok(n) = r.read(&mut buf) {
+                            let rate = rate.load(SeqCst);
+                            if rate > 0 {
+                                let at = {
+                                    let mut d = due.lock().unwrap();
+                                    *d = (*d).max(Instant::now()) + Duration::from_secs_f64(n as f64 / rate as f64);
+                                    *d
+                                };
+                                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                            }
                             if n == 0 || w.write_all(&buf[..n]).is_err() {
                                 break;
                             }
@@ -471,5 +484,70 @@ fn files_go_over_the_cable_and_survive_pulling_it() {
             }
             assert!(files_under(&dir_).is_empty(), "packs left behind");
         }
+    }
+}
+
+/// Bad Wi-Fi: little gets through, and answers are slow because the line is full of file data.
+#[test]
+fn a_very_slow_link_still_gets_there() {
+    let l = Dev::new(Role::Desktop);
+    let c = Cable::to(l.port);
+    let p = Dev::new(Role::Phone);
+    join(&l, &p, c.port);
+    c.rate.store(200_000, SeqCst);
+    let f = dir("src").join("photo.bin");
+    fs::write(&f, noise(9, 9 << 20)).unwrap();
+    let t = Instant::now();
+    p.e().send_files(l.e().id(), vec![Source::Path(f.clone())], "files");
+    // Android reports little network changes all the time, and each one has us check the link.
+    let end = Instant::now() + Duration::from_secs(150);
+    let there = l.dir.join("in/photo.bin");
+    let mut n = 0;
+    while !there.exists() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+        n += 1;
+        if n % 70 == 0 {
+            p.e().nudge();
+        }
+    }
+    assert!(there.exists(), "not there after {:?}, {} MB went through the cable", t.elapsed(), c.moved.load(SeqCst) >> 20);
+    assert_eq!(hash(&there), hash(&f));
+    let waste = c.moved.load(SeqCst) as f64 / (9 << 20) as f64;
+    println!("{:?}, {waste:.2} times the file went through", t.elapsed());
+    assert!(waste < 1.15, "sent {waste:.2} times the file");
+}
+
+/// A screenshot is on its way over bad Wi-Fi, and the person opens the app. That checks the link.
+#[test]
+fn a_screenshot_survives_a_slow_link_and_a_lost_one() {
+    let l = Dev::new(Role::Desktop);
+    let c = Cable::to(l.port);
+    let p = Dev::new(Role::Phone);
+    join(&l, &p, c.port);
+    let got = |n: usize, within: u64| {
+        l.wait(within, "the screenshot", |e, b| match e {
+            Event::Offline { .. } if n == 1 => panic!("dropped the link while it was busy"),
+            Event::App { body, .. } if body["k"] == "clip" => Some((body["n"].as_u64(), b.len())),
+            _ => None,
+        })
+    };
+    c.rate.store(150_000, SeqCst);
+    let shot = noise(4, 900_000);
+    assert!(p.e().send_app(None, json!({"k": "clip", "kind": "image", "n": 1}), shot.clone()));
+    std::thread::sleep(Duration::from_millis(400));
+    p.e().nudge();
+    assert_eq!(got(1, 25), (Some(1), shot.len()));
+    // The link breaks with one underway: it arrives after the reconnect, and only once.
+    assert!(p.e().send_app(None, json!({"k": "clip", "kind": "image", "n": 2}), shot.clone()));
+    std::thread::sleep(Duration::from_millis(700));
+    c.pull();
+    std::thread::sleep(Duration::from_millis(300));
+    c.rate.store(0, SeqCst);
+    c.plug();
+    p.e().nudge();
+    assert_eq!(got(2, 40), (Some(2), shot.len()));
+    let t = Instant::now();
+    while let Ok((e, _)) = l.rx.recv_timeout(Duration::from_secs(3).saturating_sub(t.elapsed())) {
+        assert!(!matches!(&e, Event::App { body, .. } if body["k"] == "clip"), "came twice");
     }
 }

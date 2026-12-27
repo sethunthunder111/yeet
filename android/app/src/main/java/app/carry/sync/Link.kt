@@ -56,6 +56,7 @@ object Link {
     val moves = mutableStateListOf<Move>()
     var pairing by mutableStateOf(false)
     var pairError by mutableStateOf<String?>(null)
+    var usbTick by androidx.compose.runtime.mutableIntStateOf(0)
     var said by mutableStateOf<String?>(null)
     @Volatile private var started = false
 
@@ -124,7 +125,7 @@ object Link {
 
     private fun handle(e: JSONObject, blob: ByteArray?) {
         when (e.getString("e")) {
-            "online" -> { Trail.add("laptop connected"); refresh(); LinkService.instance?.sendBattery(true); offerDirect(); Cable.offer() }
+            "online" -> { Trail.add("laptop connected, phone on ${Net.full()}"); refresh(); tellNet(); LinkService.instance?.sendBattery(true); offerDirect(); Cable.offer() }
             "route_lost" -> if (Cable.on) Cable.lost("no answer over it") else Direct.lost("no answer over it")
             "offline", "unpaired" -> {
                 Trail.add(e.getString("e")); Cable.end(e.getString("id")); refresh()
@@ -145,13 +146,19 @@ object Link {
             "clip" -> if (prefs.getBoolean("clipboard", true)) Clip.put(m, blob)
             "notif_dismiss" -> Notes.instance?.dismiss(m.getString("key"))
             "notif_reply" -> Notes.instance?.reply(m.getString("key"), m.optInt("i", -1), m.getString("text"))
-            "direct" -> Direct.join(from, m.getString("ssid"), m.getString("pass"), m.getInt("port"))
+            "direct" -> Direct.join(from, m.getString("ssid"), m.getString("pass"), m.getInt("port"), m.optBoolean("five", true))
             "cable" -> Cable.begin(from, m.getString("test"))
+            "cable_why" -> main.post { Cable.problem = m.optString("text").take(200).ifEmpty { null } }
+            "took" -> Trail.add("laptop: ${m.optString("text").take(120)}")
             "cable_off" -> Cable.end(from)
             "direct_off" -> main.post { Direct.leave() }
             "ring" -> Ringer.set(m.optBoolean("on"))
         }
     }
+
+    private val begun = HashSet<String>()
+
+    private fun tellNet() { tell(obj("k" to "net", "text" to Net.full())) }
 
     private fun moved(e: JSONObject) {
         val p = e.getJSONArray("paths")
@@ -166,7 +173,12 @@ object Link {
             while (moves.size > 30) moves.removeAt(moves.size - 1)
             LinkService.instance?.moving(moves.any { it.state == "moving" })
         }
-        if (!t.live && t.total > 5_000_000) Trail.add("${if (t.sending) "sent" else "got"} ${t.total / 1_000_000} MB, ${t.state}, ${t.total / t.ms.coerceAtLeast(1) / 1000} MB/s")
+        val key = t.id + t.sending
+        if (t.state == "moving" && begun.add(key)) { Trail.add("${if (t.sending) "sending" else "getting"} ${t.files} files, ${size(t.total)}, over ${Net.brief()}, phone on ${Net.full()}"); tellNet() }
+        if (!t.live && begun.remove(key)) {
+            val how = when (t.state) { "stopped" -> "stopped ${t.error ?: "on this phone"}"; "failed" -> "failed: ${t.error}"; else -> t.state }
+            Trail.add("${if (t.sending) "sent" else "got"} ${size(t.bytes)} of ${size(t.total)} in ${t.ms / 1000} s (${size(t.bytes * 1000 / t.ms.coerceAtLeast(1))}/s), $how, at the end over ${Net.brief()}")
+        }
         if (t.state == "done" && !t.sending) LinkService.instance?.arrived(t)
     }
 

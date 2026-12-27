@@ -309,9 +309,11 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
     val awake = remember(back, tick) { c.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(c.packageName) }
     val notes = remember(back, tick) { Notes.allowed(c) }
     val shots = remember(back, tick) { Shots.allowed(c) }
+    val some = remember(back, tick) { Shots.onlySome(c) }
+    val usb = remember(back, tick, Link.usbTick) { Net.usb() }
     val copies = remember(back, tick) { watching(c) }
     var tried by remember { mutableStateOf(Link.prefs.getBoolean("tried", false)) }
-    var noDirect by remember { mutableStateOf(Link.prefs.getBoolean("skip_direct", false)) }
+    var noDirect by remember { mutableStateOf(Link.prefs.getBoolean("skip_hotspot", false)) }
     var skip by remember { mutableStateOf(Link.prefs.getBoolean("skip_copy", false)) }
 
     LaunchedEffect(Unit) {
@@ -323,21 +325,22 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
 
     val steps = buildList<@Composable () -> Unit> {
         if (!awake) add { Step("Stay connected with the screen off", "Without this your phone cuts the link after a while.", "Allow") { go(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, mine)) } }
+        Net.cableTip(usb)?.let { (t, w) -> add { Step(t, w, "Open settings") { go(Intent(Settings.ACTION_SETTINGS)) } } }
+        if (!Direct.allowed && !noDirect) add {
+            Step("Faster files over a hotspot", "Files go straight from here to your laptop over a hotspot the laptop makes, instead of through the router. Android calls this nearby devices. If the hotspot can't start, files stay on the Wi-Fi.", "Allow", "Skip", { noDirect = true; Link.prefs.edit().putBoolean("skip_hotspot", true).apply() }) { ask.launch(arrayOf(Direct.permission)) }
+        }
         if (!copies && !skip) add {
             Step("Copy here, paste on the laptop", "Without this you'd have to press Send clipboard every time. Tap Turn on, open Installed apps, then ${c.getString(R.string.copy_watch_name)}, and switch it on. Android warns you because it's a strong permission: ${stringName()} gets told what you press, the text box you're in and which app is open. It only uses that to spot a copy, and keeps none of it.", "Turn on", "Skip", { skip = true; Link.prefs.edit().putBoolean("skip_copy", true).apply() }) {
                 Link.prefs.edit().putBoolean("tried", true).apply(); tried = true
                 go(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         }
-        if (!shots) add { Step("Screenshots", "Take one here, paste it on your laptop. Pick Allow all, or new ones can't be seen.", "Allow") { ask.launch(arrayOf(Shots.permission)) } }
+        if (!shots) add { Step(if (some) "Screenshots aren't going to your laptop" else "Screenshots", if (some) "You picked only some photos, so new screenshots can't be seen. Press Allow and pick Allow all." else "Take one here, paste it on your laptop. Pick Allow all, or new ones can't be seen.", "Allow") { ask.launch(Shots.asks) } }
         if (!notes) add {
             Step("Notifications on your laptop", "Read them and reply from there.", "Turn on") {
                 Link.prefs.edit().putBoolean("tried", true).apply(); tried = true
                 go(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(c, Notes::class.java).flattenToString()))
             }
-        }
-        if (!Direct.allowed && !noDirect) add {
-            Step("Faster big files, on trial", "Lets the laptop open its own 5 GHz hotspot while big files move, and this phone join it next to your Wi-Fi. Not proven on every phone. If it fails, files stay on the Wi-Fi.", "Allow", "Skip", { noDirect = true; Link.prefs.edit().putBoolean("skip_direct", true).apply() }) { ask.launch(arrayOf(Direct.permission)) }
         }
         if (tried && (!notes || (!copies && !skip))) add {
             Step("Greyed out or \"restricted setting\"?", "Android does that to apps from outside the Play Store. Try the switch once, then open app info, tap the three dots at the top, and pick Allow restricted settings. Now the switch works.", "App info") { go(self) }
@@ -351,7 +354,13 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
             T("All set. Share anything to ${stringName()} from any app, or send files above.", Modifier.padding(22.dp, 18.dp), k.soft)
         }
         item { Toggle("Sync the clipboard", "clipboard") }
-        if (Direct.allowed) item { Toggle("Try a direct 5 GHz link for big files", "direct") }
+        item {
+            Column {
+                Toggle("Send private copies too", "private", false)
+                T("Login codes, passwords and anything else an app marks as private. On the laptop they stay out of the clipboard history, but anyone who can paste there can see them.", Modifier.padding(horizontal = 22.dp, vertical = 8.dp), k.soft, 14.sp)
+            }
+        }
+        if (Direct.allowed) item { Toggle("Send files over a hotspot", "direct") }
         if (shots) item { Toggle("Send screenshots to the laptop's clipboard", "shots") }
         if (!copies && skip) item { Box(Modifier.padding(horizontal = 22.dp)) { Act("Set up copy to laptop") { skip = false; Link.prefs.edit().putBoolean("skip_copy", false).apply() } } }
         item {
@@ -403,9 +412,9 @@ private fun MoveRow(t: Move) {
 }
 
 @Composable
-private fun Toggle(s: String, key: String) {
+private fun Toggle(s: String, key: String, start: Boolean = true) {
     val k = LocalLook.current
-    var on by remember { mutableStateOf(Link.prefs.getBoolean(key, true)) }
+    var on by remember { mutableStateOf(Link.prefs.getBoolean(key, start)) }
     val set = { v: Boolean -> on = v; Link.prefs.edit().putBoolean(key, v).apply(); if (key == "direct") Link.work.post { Link.offerDirect() } }
     Row(Modifier.clickable(role = Role.Switch) { set(!on) }.padding(22.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
         T(s, Modifier.weight(1f))

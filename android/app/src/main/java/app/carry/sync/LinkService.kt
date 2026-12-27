@@ -34,6 +34,7 @@ class LinkService : Service() {
         @Volatile var instance: LinkService? = null
         private const val LINK = "link"
         private const val FILES = "files"
+        private const val COPIES = "copies"
 
         fun start(c: Context) {
             // Refused only in rare background moments; the next start works.
@@ -54,6 +55,9 @@ class LinkService : Service() {
         override fun onLinkPropertiesChanged(n: Network, p: LinkProperties) = nudge()
         private fun nudge() { Link.work.post { runCatching { Core.ask(obj("do" to "nudge")) } } }
     }
+    private val usb = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { Link.main.post { Link.usbTick++ }; Link.work.post { Cable.report() } }
+    }
     private val charge = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) = sendBattery(false)
     }
@@ -63,6 +67,7 @@ class LinkService : Service() {
     override fun onCreate() {
         super.onCreate()
         nm.createNotificationChannel(NotificationChannel(LINK, "Connection", NotificationManager.IMPORTANCE_MIN))
+        nm.createNotificationChannel(NotificationChannel(COPIES, "Copies that stay on your phone", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(FILES, "Files from your laptop", NotificationManager.IMPORTANCE_DEFAULT))
         startForeground(1, card(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         instance = this
@@ -74,6 +79,7 @@ class LinkService : Service() {
         wifi = w.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "yeet").apply { setReferenceCounted(false) }
         cpu = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yeet:files").apply { setReferenceCounted(false) }
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(net)
+        registerReceiver(usb, IntentFilter("android.hardware.usb.action.USB_STATE"))
         registerReceiver(charge, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         Link.work.post { runCatching { Link.start() }.onFailure { Link.say("Couldn't start: ${it.message}") } }
         shots.begin()
@@ -89,6 +95,7 @@ class LinkService : Service() {
         Direct.leave()
         shots.end()
         unregisterReceiver(charge)
+        unregisterReceiver(usb)
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(net)
         listOf(hear?.let { it::release }, wifi?.let { it::release }, cpu?.let { it::release }).forEach { r -> runCatching { r?.invoke() } }
         Link.work.post { Link.stop() }
@@ -124,6 +131,14 @@ class LinkService : Service() {
             shown = System.currentTimeMillis()
             show()
         }
+    }
+
+    /** Silent, but not a secret: a skipped copy looks like a broken app otherwise. */
+    fun keptPrivate() {
+        nm.notify(7, Notification.Builder(this, COPIES).setSmallIcon(R.drawable.ic_ball).setContentTitle("That copy stayed on your phone")
+            .setContentText("The app marked it as private, like a code or a password. Tap to change that.")
+            .setStyle(Notification.BigTextStyle().bigText("The app marked it as private, like a code or a password. Tap to open ${getString(R.string.app_name)} and switch on Send private copies too."))
+            .setAutoCancel(true).setTimeoutAfter(120_000).setContentIntent(PendingIntent.getActivity(this, 7, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build())
     }
 
     fun arrived(t: Move) {

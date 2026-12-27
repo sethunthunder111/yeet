@@ -15,6 +15,8 @@ use std::{
     io,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
+    pin::Pin,
+    task::{Context, Poll},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
         Arc, Mutex, RwLock,
@@ -22,6 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream, UdpSocket},
     runtime::Runtime,
     sync::{mpsc, Notify, Semaphore},
@@ -80,13 +83,53 @@ struct Session {
     tx: mpsc::Sender<Frame>,
     addr: SocketAddr,
     dialed: bool,
-    heard: Mutex<Instant>,
+    /// When bytes last came in, and last went out.
+    heard: Arc<Mutex<Instant>>,
+    wrote: Arc<Mutex<Instant>>,
+    /// Something big is going out, so answers to pings have to wait behind it.
+    busy: AtomicBool,
     pong: Notify,
     close: Notify,
     closed: AtomicBool,
 }
 
+/// A stream that remembers when it last moved.
+struct Watched {
+    s: Stream,
+    heard: Arc<Mutex<Instant>>,
+    wrote: Arc<Mutex<Instant>>,
+}
+impl AsyncRead for Watched {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let was = b.filled().len();
+        let r = Pin::new(&mut self.s).poll_read(cx, b);
+        if b.filled().len() > was {
+            *self.heard.lock().unwrap() = Instant::now();
+        }
+        r
+    }
+}
+impl AsyncWrite for Watched {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, b: &[u8]) -> Poll<io::Result<usize>> {
+        let r = Pin::new(&mut self.s).poll_write(cx, b);
+        if matches!(r, Poll::Ready(Ok(_))) {
+            *self.wrote.lock().unwrap() = Instant::now();
+        }
+        r
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.s).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.s).poll_shutdown(cx)
+    }
+}
+
 impl Session {
+    /// Slow, but getting somewhere.
+    fn pushing(&self) -> bool {
+        self.busy.load(Relaxed) && self.wrote.lock().unwrap().elapsed() < Duration::from_secs(12)
+    }
     fn end(&self) {
         self.closed.store(true, Relaxed);
         self.close.notify_waiters();
@@ -118,6 +161,20 @@ enum Way {
     Cable(Arc<dyn Shelf>),
 }
 
+/// Sent, but not yet confirmed.
+struct Owed {
+    to: DeviceId,
+    n: u64,
+    at: Instant,
+    body: serde_json::Value,
+    blob: Vec<u8>,
+}
+impl Owed {
+    fn frame(&self) -> Frame {
+        Frame { msg: Msg::App { body: self.body.clone(), n: Some(self.n) }, blob: self.blob.clone() }
+    }
+}
+
 struct Inner {
     id: Arc<Identity>,
     tls: Tls,
@@ -139,6 +196,9 @@ struct Inner {
     stopped: Mutex<HashMap<OutKey, String>>,
     /// Finished lately, in case our "done" got lost and the batch is offered again.
     received: Mutex<VecDeque<OutKey>>,
+    owed: Mutex<VecDeque<Owed>>,
+    /// Messages that arrived lately, in case one comes twice.
+    taken: Mutex<VecDeque<u64>>,
     kick: Notify,
     counter: AtomicU64,
     /// A faster way for file data only.
@@ -156,6 +216,8 @@ const PAIR_TRIES: u32 = 5;
 // Each ping wakes a sleeping phone, so not too often. Broken links are mostly noticed sooner, on use.
 const PING_EVERY: Duration = Duration::from_secs(25);
 const DEAD_AFTER: Duration = Duration::from_secs(65);
+/// How long a message waits for a new connection.
+const KEEP: Duration = Duration::from_secs(120);
 const GIVE_UP: Duration = Duration::from_secs(600);
 
 fn other(s: &str) -> io::Error {
@@ -202,6 +264,8 @@ impl Engine {
             incoming: Default::default(),
             stopped: Default::default(),
             received: Default::default(),
+            owed: Default::default(),
+            taken: Default::default(),
             kick: Notify::new(),
             counter: AtomicU64::new(1),
             fast: Default::default(),
@@ -300,7 +364,24 @@ impl Engine {
         };
         let mut any = false;
         for id in ids {
-            any |= self.inner.post(&id, Frame { msg: Msg::App { body: body.clone() }, blob: blob.clone() });
+            let k = body["k"].as_str().unwrap_or_default();
+            // Things a person would miss. The rest is sent fresh on every connection anyway.
+            let keep = ["clip", "url", "notif", "notif_gone", "notif_reply", "notif_dismiss"].contains(&k);
+            let n = keep.then(|| u64::from_be_bytes(random::<8>()) >> 12);
+            let f = |blob| Frame { msg: Msg::App { body: body.clone(), n }, blob };
+            if !self.inner.post(&id, f(blob.clone())) {
+                continue;
+            }
+            any = true;
+            if let Some(n) = n {
+                let mut o = self.inner.owed.lock().unwrap();
+                // Only the newest copy matters. An old one would overwrite it.
+                o.retain(|x| x.at.elapsed() < KEEP && !(k == "clip" && x.to == id && x.body["k"] == "clip"));
+                if o.len() >= 40 {
+                    o.pop_front();
+                }
+                o.push_back(Owed { to: id, n, at: Instant::now(), body: body.clone(), blob: blob.clone() });
+            }
         }
         any
     }
@@ -484,7 +565,18 @@ impl Inner {
             // The queue is full, so it is busy sending. Trust what we last heard.
             return s.heard.lock().unwrap().elapsed() < Duration::from_secs(12);
         }
-        tokio::time::timeout(wait, got).await.is_ok()
+        tokio::pin!(got);
+        let asked = Instant::now();
+        loop {
+            if tokio::time::timeout(Duration::from_millis(200), &mut got).await.is_ok() {
+                return true;
+            }
+            // The answer may sit behind a picture that takes its time, in either direction.
+            let alive = s.pushing() || s.heard.lock().unwrap().elapsed() < wait;
+            if s.closed.load(Relaxed) || (asked.elapsed() >= wait && !alive) || asked.elapsed() > Duration::from_secs(60) {
+                return false;
+            }
+        }
     }
 
     // ---- transfers ----
@@ -585,6 +677,8 @@ impl Speed {
     }
 }
 
+/// Someone pressed Stop on the other device.
+const THERE: &str = "on the other device";
 const TICK: Duration = Duration::from_millis(200);
 
 async fn send_worker(i: Arc<Inner>, peer: DeviceId) {
@@ -610,7 +704,7 @@ async fn send_worker(i: Arc<Inner>, peer: DeviceId) {
             }
             if let Some(why) = i.stopped.lock().unwrap().remove(&key) {
                 i.post(&peer, Msg::Stop { id: o.id.clone(), why: "stopped".into() }.into());
-                break if why == "stopped" { ("stopped", None) } else { ("failed", Some(why)) };
+                break if why == "stopped" { ("stopped", None) } else if why == THERE { ("stopped", Some(why)) } else { ("failed", Some(why)) };
             }
             if let Some(e) = o.failed.lock().unwrap().take() {
                 i.post(&peer, Msg::Stop { id: o.id.clone(), why: "the sender couldn't read a file".into() }.into());
@@ -674,7 +768,7 @@ async fn receive_worker(i: Arc<Inner>, peer: DeviceId, inc: Arc<Incoming>) {
         }
         if let Some(why) = i.stopped.lock().unwrap().remove(&key) {
             i.post(&peer, Msg::Stop { id: inc.id.clone(), why: "stopped".into() }.into());
-            break if why == "stopped" { ("stopped", None, vec![]) } else { ("failed", Some(why), vec![]) };
+            break if why == "stopped" { ("stopped", None, vec![]) } else if why == THERE { ("stopped", Some(why), vec![]) } else { ("failed", Some(why), vec![]) };
         }
         if let Some(e) = inc.failed.lock().unwrap().take() {
             i.post(&peer, Msg::Stop { id: inc.id.clone(), why: e.clone() }.into());
@@ -908,7 +1002,9 @@ impl Inner {
             tx,
             addr,
             dialed,
-            heard: Mutex::new(Instant::now()),
+            heard: Arc::new(Mutex::new(Instant::now())),
+            wrote: Arc::new(Mutex::new(Instant::now())),
+            busy: AtomicBool::new(false),
             pong: Notify::new(),
             close: Notify::new(),
             closed: AtomicBool::new(false),
@@ -919,12 +1015,25 @@ impl Inner {
         self.sessions.lock().unwrap().insert(id.clone(), ses.clone());
         self.emit(Event::Online { id: id.clone(), name });
 
-        let (mut r, mut w) = tokio::io::split(s);
+        // Whatever the last connection took with it.
+        let again: Vec<Frame> = {
+            let mut o = self.owed.lock().unwrap();
+            o.retain(|x| x.at.elapsed() < KEEP);
+            o.iter().filter(|x| x.to == id).map(|x| x.frame()).collect()
+        };
+        for f in again {
+            let _ = ses.tx.try_send(f);
+        }
+
+        let (mut r, mut w) = tokio::io::split(Watched { s, heard: ses.heard.clone(), wrote: ses.wrote.clone() });
         let me = self.clone();
         let sw = ses.clone();
         let writer = tokio::spawn(async move {
             while let Some(f) = rx.recv().await {
-                if proto::write(&mut w, &f).await.is_err() {
+                sw.busy.store(f.blob.len() > 100_000, Relaxed);
+                let r = proto::write(&mut w, &f).await;
+                sw.busy.store(false, Relaxed);
+                if r.is_err() {
                     break;
                 }
             }
@@ -932,22 +1041,33 @@ impl Inner {
         });
         tokio::spawn(async move {
             let mut ping = tokio::time::interval(PING_EVERY);
+            let whole = Mutex::new(Instant::now());
             let read = async {
                 while let Ok(f) = proto::read(&mut r, false).await {
-                    *ses.heard.lock().unwrap() = Instant::now();
+                    *whole.lock().unwrap() = Instant::now();
                     me.handle(&id, &ses, f).await;
+                }
+            };
+            // Something big is trickling in. Say so, or the other side takes the silence for a broken link.
+            let still = async {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let h = *ses.heard.lock().unwrap();
+                    if h.elapsed() < Duration::from_millis(1500) && h > *whole.lock().unwrap() + Duration::from_millis(500) {
+                        let _ = ses.tx.try_send(Msg::Pong { n: 0 }.into());
+                    }
                 }
             };
             let watch = async {
                 loop {
                     ping.tick().await;
-                    if ses.heard.lock().unwrap().elapsed() > DEAD_AFTER {
+                    if ses.heard.lock().unwrap().elapsed() > DEAD_AFTER && !ses.pushing() {
                         return;
                     }
                     let _ = ses.tx.try_send(Msg::Ping { n: 1 }.into());
                 }
             };
-            tokio::select! { _ = read => {}, _ = watch => {}, _ = ses.close.notified() => {} }
+            tokio::select! { _ = read => {}, _ = watch => {}, () = still => {}, _ = ses.close.notified() => {} }
             ses.end();
             writer.abort();
             let mine = {
@@ -972,7 +1092,21 @@ impl Inner {
             }
             Msg::Pong { .. } => s.pong.notify_waiters(),
             Msg::Unpair => self.forget(id),
-            Msg::App { body } => (self.sink)(Event::App { id: id.into(), body }, f.blob),
+            Msg::App { body, n } => {
+                if let Some(n) = n {
+                    let _ = s.tx.try_send(Msg::AppOk { n }.into());
+                    let mut t = self.taken.lock().unwrap();
+                    if t.contains(&n) {
+                        return;
+                    }
+                    t.push_back(n);
+                    if t.len() > 200 {
+                        t.pop_front();
+                    }
+                }
+                (self.sink)(Event::App { id: id.into(), body }, f.blob)
+            }
+            Msg::AppOk { n } => self.owed.lock().unwrap().retain(|x| x.n != n),
             Msg::Offer { id: tid, tag, files } => {
                 let key = (id.to_string(), tid.clone());
                 if self.received.lock().unwrap().contains(&key) {
@@ -1067,7 +1201,7 @@ impl Inner {
                 let out = self.outgoing.lock().unwrap().get(&key).cloned();
                 let inc = self.incoming.lock().unwrap().get(&key).cloned();
                 if out.is_some() || inc.is_some() {
-                    self.stopped.lock().unwrap().insert(key, why.chars().take(200).collect());
+                    self.stopped.lock().unwrap().insert(key, if why == "stopped" { THERE.into() } else { why.chars().take(200).collect() });
                 }
                 if let Some(o) = out {
                     o.prog.wake.notify_one();

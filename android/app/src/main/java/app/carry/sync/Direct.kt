@@ -3,7 +3,6 @@ package app.carry.sync
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
-import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
@@ -24,10 +23,9 @@ object Direct {
     private var tries = 0
     private var wifiBefore = false
 
-    private fun onWifi() = Link.app.getSystemService(WifiManager::class.java).let {
-        @Suppress("DEPRECATION")
-        it.isWifiEnabled && it.connectionInfo.networkId != -1
-    }
+    /** Joined and in use for files. */
+    @Volatile var on = false
+        private set
 
     private fun no(why: String) {
         Trail.add("direct link: $why")
@@ -36,17 +34,18 @@ object Direct {
     }
 
     @SuppressLint("MissingPermission")
-    fun join(from: String, ssid: String, pass: String, port: Int) = Link.main.post {
+    fun join(from: String, ssid: String, pass: String, port: Int, five: Boolean) = Link.main.post {
         if (!Link.prefs.getBoolean("direct", true)) return@post no("switched off on the phone")
         if (!allowed) return@post no("the phone hasn't allowed nearby devices")
         val p2p = m ?: return@post no("this phone has no Wi-Fi Direct")
         leave()
-        wifiBefore = onWifi()
+        wifiBefore = Net.onWifi()
+        Trail.add("direct link: joining the laptop's ${if (five) "5 GHz" else "2.4 GHz"} hotspot, phone on ${Net.full()}")
         laptop = from
         val c = p2p.initialize(Link.app, Looper.getMainLooper()) { if (laptop != null) lost("Android closed it") } ?: return@post no("Wi-Fi Direct wouldn't start")
         ch = c
         val conf = runCatching {
-            WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass).setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ).enablePersistentMode(false).build()
+            WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass).setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_AUTO.takeIf { !five } ?: WifiP2pConfig.GROUP_OWNER_BAND_5GHZ).enablePersistentMode(false).build()
         }.getOrElse { return@post no("bad hotspot details") }
         tries = 0
         p2p.connect(c, conf, object : WifiP2pManager.ActionListener {
@@ -61,12 +60,13 @@ object Direct {
             if (ch !== c) return@requestConnectionInfo
             val a = i?.groupOwnerAddress?.hostAddress
             if (i?.groupFormed != true || i.isGroupOwner || a == null) {
-                if (++tries > 28) no("couldn't reach the laptop's hotspot") else Link.main.postDelayed({ check(port) }, 700)
+                if (++tries > 34) no("couldn't reach the laptop's hotspot") else Link.main.postDelayed({ check(port) }, 700)
                 return@requestConnectionInfo
             }
-            if (wifiBefore && !onWifi()) return@requestConnectionInfo no("joining it dropped the Wi-Fi")
+            if (wifiBefore && !Net.onWifi()) return@requestConnectionInfo no("joining it dropped the Wi-Fi")
             val id = laptop ?: return@requestConnectionInfo
-            Trail.add("direct link: joined")
+            on = true
+            runCatching { m.requestGroupInfo(c) { g -> Trail.add("direct link: joined on ${Net.band(g?.frequency ?: 0)} after ${tries * 0.7} s") } }
             Link.work.post {
                 // The laptop first, so it knows to wait for us.
                 Link.tell(obj("k" to "direct_ok"))
@@ -87,6 +87,7 @@ object Direct {
 
     /** Safe to call any time. */
     fun leave() {
+        on = false
         val c = ch
         ch = null
         val id = laptop
@@ -108,9 +109,15 @@ object Trail {
     fun add(s: String) {
         android.util.Log.i("yeet", s)
         lines.addLast(java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date()) + " " + s)
-        while (lines.size > 200) lines.removeFirst()
+        while (lines.size > 400) lines.removeFirst()
     }
 
+    private val said = HashMap<String, String>()
+
+    /** Only when it's different from the last time under this name. */
     @Synchronized
-    fun text() = "Yeet ${Link.app.packageManager.getPackageInfo(Link.app.packageName, 0).versionName}, Android ${Build.VERSION.RELEASE}, ${Build.MODEL}\n" + lines.joinToString("\n")
+    fun once(about: String, s: String) { if (said.put(about, s) != s) add(s) }
+
+    @Synchronized
+    fun text() = "Yeet ${Link.app.packageManager.getPackageInfo(Link.app.packageName, 0).versionName}, Android ${Build.VERSION.RELEASE}, ${Build.MODEL}\nWi-Fi now: ${Net.full()}\nUSB now: ${Net.usb()}\nAllowed: photos=${Shots.allowed(Link.app)} some=${Shots.onlySome(Link.app)} hotspot=${Direct.allowed} notifications=${Notes.allowed(Link.app)} copy=${watching(Link.app)}\n" + lines.joinToString("\n")
 }
