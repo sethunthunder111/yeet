@@ -266,6 +266,11 @@ fn watch_usb(h: AppHandle, s: App) {
                 // Nothing to see until the person presses Allow on the phone. Look again soon.
                 Ok(Err(why)) => {
                     say(&s, format!("cable: {} opened, but {}", usb::name(dev), match &why { usb::Missing::Storage => "it shows no storage. Allow hasn't been pressed on the phone, or it's set to charge only".into(), usb::Missing::Folder(f) => f.clone() }));
+                    // A stick next to the phone also has no Yeet folder. It would only cover up what's wrong with the phone.
+                    if matches!(why, usb::Missing::Folder(_)) && now_in.len() > 1 {
+                        skip.insert(dev.clone(), Instant::now() + Duration::from_secs(5));
+                        continue;
+                    }
                     tell(match why {
                         usb::Missing::Storage => "The cable is in, but the phone isn't sharing its files. Unlock it and press Allow, or pull down its notifications, tap the USB one and pick Transferring files.",
                         usb::Missing::Folder(_) => "The cable is in and the phone shares its files, but Yeet's folder isn't there. Open Yeet on the phone once, then plug the cable in again.",
