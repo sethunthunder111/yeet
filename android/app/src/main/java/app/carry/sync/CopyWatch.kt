@@ -76,13 +76,15 @@ class CopyWatch : AccessibilityService() {
             else -> false
         }
         // Reading takes the focus for a blink, and a key pressed in that blink would be lost. So wait until the typing stops.
-        if (!hit && e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED && Link.main.hasCallbacks(reader)) {
-            Link.main.removeCallbacks(reader)
-            Link.main.postDelayed(reader, 900)
+        if (!hit && e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
+            for (r in listOf(reader, again)) if (Link.main.hasCallbacks(r)) {
+                Link.main.removeCallbacks(r)
+                Link.main.postDelayed(r, 900)
+            }
         }
         if (hit) {
             Log.i("yeet", "copy noticed, event ${e.eventType}")
-            Link.main.removeCallbacks(reader)
+            Link.main.removeCallbacks(reader); Link.main.removeCallbacks(again)
             Link.main.postDelayed(reader, if (e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) 600 else 350)
         }
     }

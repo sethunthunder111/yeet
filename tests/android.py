@@ -261,12 +261,11 @@ def sync():
             adb("input keycombination 113 29"); adb("input text one%stwo%sthree"); time.sleep(.5)
             adb("input keycombination 113 59 21"); time.sleep(.3); adb("input keycombination 113 31") # select the last word, copy
             time.sleep(1.5); adb("input text fourfive"); time.sleep(.5)
-            adb("input keycombination 113 29"); time.sleep(.3); adb("input keycombination 113 31"); time.sleep(2.5)
-            t = time.time(); adb("cmd statusbar click-tile app.carry.sync/.ClipTile"); g = h.body("clip", 8, t, kind="text"); time.sleep(1)
-            g = g and g["body"]["text"]
+            time.sleep(1.5)
+            g = next((x.get("text") for x in ui().iter() if "EditText" in (x.get("class") or "") and x.get("focused") == "true"), None)
             if g != "one two fourfive": bad[watch].append(g)
         print(f"    typing after a copy, of 4 each: damaged with Yeet watching {bad[True]}, without {bad[False]}")
-        check("noticing copies doesn't harm typing", len(bad[True]) <= len(bad[False]), bad)
+        check("noticing copies doesn't harm typing", len(bad[True]) <= len(bad[False]) < 4, bad)
         adb(f"settings put secure enabled_accessibility_services {PKG}/{PKG}.CopyWatch"); time.sleep(2); adb("input keyevent 3")
         # An authenticator marks its codes as private. They stay here, and the phone says so, until that is switched on.
         sh("push", "copy.dex", "/data/local/tmp/copy.dex")
