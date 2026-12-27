@@ -70,6 +70,7 @@ jobs:
       fail-fast: false
       matrix:
         api: [34, 36]
+        part: [sync, files]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -101,12 +102,12 @@ jobs:
       - name: Use it
         run: |
           export PATH=$PATH:$ANDROID_HOME/platform-tools
-          python3 tests/android.py built/yeet-cli yeet.apk shots
+          python3 tests/android.py built/yeet-cli yeet.apk shots ${{ matrix.part }}
       - if: always()
         uses: actions/upload-artifact@v4
-        with: {name: 'android-shots-${{ matrix.api }}', path: shots, retention-days: 5}
+        with: {name: 'android-shots-${{ matrix.api }}-${{ matrix.part }}', path: shots, retention-days: 5}
       - if: always()
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           gh release view dev -R $GITHUB_REPOSITORY >/dev/null 2>&1 || gh release create dev -R $GITHUB_REPOSITORY --prerelease --target main -t "Test builds" -n "Unsigned builds and screenshots from the last test run. Use the numbered release instead."
-          [ -d shots ] && tar czf android-${{ matrix.api }}.tgz shots && gh release upload dev android-${{ matrix.api }}.tgz -R $GITHUB_REPOSITORY --clobber
+          [ -d shots ] && tar czf android-${{ matrix.api }}-${{ matrix.part }}.tgz shots && gh release upload dev android-${{ matrix.api }}-${{ matrix.part }}.tgz -R $GITHUB_REPOSITORY --clobber
