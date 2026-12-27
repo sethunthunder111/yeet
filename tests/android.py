@@ -175,12 +175,12 @@ def sync():
         return time.time(), f"never listed, the scan said {said!r}, the folder holds {adb(f'ls -l /sdcard/{folder}')!r}"
     name = "Screenshot_20261227_210801_One_UI_Home.jpg"
     # The app can be done with it before the command here is.
-    t0 = time.time(); adb(f"mkdir -p /sdcard/DCIM/Screenshots /sdcard/DCIM/Camera; screencap -p /sdcard/DCIM/Screenshots/{name}")
+    t0 = time.time(); print("    ", adb(f"mkdir -p /sdcard/DCIM/Screenshots /sdcard/DCIM/Camera; screencap -p /data/local/tmp/s.png; cp /data/local/tmp/s.png /sdcard/DCIM/Screenshots/{name}; ls -l /data/local/tmp/s.png /sdcard/DCIM/Screenshots"))
     at, row = listed("DCIM/Screenshots", name)
     print("    listed after", round(at - t0, 1), "s:", row)
     e = h.body("clip", 20, t0, kind="image", shot=True)
     check("a screenshot in Samsung's folder goes too", e, f"{e['at'] - t0:.1f} s after taking it" if e else adb("logcat -d -s yeet:* | tail -8"))
-    t0 = time.time(); adb(f"cp /sdcard/DCIM/Screenshots/{name} /sdcard/DCIM/Camera/20261227_1.jpg")
+    t0 = time.time(); adb(f"cp /data/local/tmp/s.png /sdcard/DCIM/Camera/20261227_1.jpg")
     at, row = listed("DCIM/Camera", "20261227_1.jpg")
     print("    listed after", round(at - t0, 1), "s:", row)
     check("an ordinary photo doesn't", "Row" in row and not h.body("clip", 8, t0, kind="image"), adb("logcat -d -s yeet:* | tail -8"))
