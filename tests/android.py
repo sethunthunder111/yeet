@@ -128,6 +128,9 @@ code = h.got(lambda e: e.get("e") == "pair_code")["code"]
 
 adb(f"am start -W -n {PKG}/.MainActivity", t=90)
 until(lambda: find("Type it instead"), 40)
+for _ in range(4): # The slow test phone's own trouble, on top of our app.
+    if not find("isn't responding"): break
+    tap("^Wait$", 3); time.sleep(5)
 shot("1-first-start")
 
 # ---- pairing through the real screens ----
@@ -206,13 +209,16 @@ def sync():
         until(lambda: "Yeet" in adb("dumpsys accessibility | grep -A3 'Bound services'"), 10); time.sleep(3)
         print("   ", adb("dumpsys accessibility | grep -A2 -E 'Bound services|Enabled services'").replace("\n", " | ")[:400])
         # Select again, now that our service is back to see it. The menu comes up in the same place.
-        adb(f"input tap {p[0] + 260} {p[1]}"); time.sleep(1.5); adb(f"input swipe {p[0]} {p[1]} {p[0]} {p[1]} 900"); time.sleep(1.5)
-        adb("logcat -c"); t0 = time.time()
-        if c:
-            adb(f"input tap {c[0]} {c[1]}")
-            if not h.body("clip", 5, t0, kind="text"): # A slow machine may have opened the menu too late.
-                adb(f"input tap {c[0]} {c[1]}")
-        e = h.body("clip", 8, t0, kind="text")
+        for turn in range(4):
+            adb(f"input tap {p[0] + 260} {p[1]}"); time.sleep(1.5); adb(f"input swipe {p[0]} {p[1]} {p[0]} {p[1]} {900 + 300 * turn}"); time.sleep(2)
+            adb("logcat -c"); t0 = time.time()
+            if c: adb(f"input tap {c[0]} {c[1]}")
+            e = h.body("clip", 8, t0, kind="text")
+            if e: break
+            # Did the copy happen and we missed it, or did this slow machine never open the menu? The tile tells what's on the clipboard.
+            t1 = time.time(); adb("cmd statusbar click-tile app.carry.sync/.ClipTile"); held = h.body("clip", 8, t1, kind="text")
+            if held and "auto" in held["body"]["text"]: break
+            print("    the menu wasn't there, once more"); time.sleep(2)
         check("copy on the phone reaches the laptop with no tap", e and "auto" in e["body"]["text"], f"{e['at'] - t0:.1f} s after pressing Copy" if e else f"field {p} copy {c}")
         print("    log:", adb("logcat -d -s yeet:*").replace("\n", " | ")[-700:])
         time.sleep(.5); shot("6-after-copy")
