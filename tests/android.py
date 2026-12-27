@@ -181,8 +181,8 @@ def sync():
 
     # ---- clipboard, phone to laptop, with one tap ----
     adb("cmd statusbar add-tile app.carry.sync/.ClipTile")
-    adb("input keycombination 113 29; input keycombination 113 31") # ctrl+A, ctrl+C
-    adb("input text zz"); adb("input keycombination 113 29; input keycombination 113 31"); time.sleep(.5)
+    adb("input keycombination 113 29"); adb("input text zz"); time.sleep(1) # ctrl+A
+    adb("input keycombination 113 29"); time.sleep(.5); adb("input keycombination 113 31"); time.sleep(1) # ctrl+A, ctrl+C
     t0 = time.time(); adb("cmd statusbar click-tile app.carry.sync/.ClipTile")
     e = h.body("clip", 10, t0, kind="text")
     check("one tap on the tile sends the phone's clipboard", e and e["body"]["text"].endswith("zz"), e and e["body"]["text"])
@@ -190,7 +190,8 @@ def sync():
 
     # ---- clipboard, phone to laptop, no tap ----
     adb(f"settings put secure enabled_accessibility_services {PKG}/{PKG}.CopyWatch; settings put secure accessibility_enabled 1"); time.sleep(2)
-    adb("cmd statusbar collapse"); field(); adb("input keycombination 113 29"); adb("input text auto-copy-test"); time.sleep(.5)
+    adb("cmd statusbar collapse"); field(); time.sleep(3)
+    adb("input keycombination 113 29"); time.sleep(.5); adb("input text auto-copy-test"); time.sleep(1)
     check("typing over a selection keeps every letter", find("auto-copy-test$"))
     p = None
     for x in ui().iter():
@@ -212,7 +213,7 @@ def sync():
         print("    log:", adb("logcat -d -s yeet:*").replace("\n", " | ")[-700:])
         time.sleep(.5); shot("6-after-copy")
         # A copy that nothing on screen announces, caught when leaving the app.
-        adb("input text second"); adb("input keycombination 113 29"); adb("input keycombination 113 31"); time.sleep(2.5)
+        adb("input text second"); time.sleep(.5); adb("input keycombination 113 29"); time.sleep(.5); adb("input keycombination 113 31"); time.sleep(2.5)
         early = h.body("clip", 0, t0, kind="text", text="second") is not None
         t1 = time.time(); adb("input keyevent 3")
         e = h.got(lambda e: "second" in ((e.get("body") or {}).get("text") or ""), 8, t0)

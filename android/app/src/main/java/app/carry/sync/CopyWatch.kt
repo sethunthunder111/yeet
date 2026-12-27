@@ -21,11 +21,12 @@ import android.view.accessibility.AccessibilityEvent
 class CopyWatch : AccessibilityService() {
     companion object {
         @Volatile var instance: CopyWatch? = null
+        // Android may take the service away and bring it back. That alone is not a change of app.
+        private var front: String? = null
     }
 
     private var view: View? = null
     private var lastRead = 0L
-    private var front: String? = null
     private var selected = false
     private val reader = Runnable { look() }
     private val dropper = Runnable { drop() }
@@ -44,14 +45,14 @@ class CopyWatch : AccessibilityService() {
         val said = (e.text.joinToString(" ") + " " + (e.contentDescription ?: "")).lowercase().trim()
         // Some apps have copy buttons without a label. Leaving the app is the second chance to catch those.
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != "com.android.systemui" && !isKeyboard(pkg)) {
-            if (front != pkg) { Link.main.removeCallbacks(reader); Link.main.postDelayed(reader, 500) }
+            if (front != null && front != pkg) { Link.main.removeCallbacks(reader); Link.main.postDelayed(reader, 500) }
             front = pkg
         }
         val hit = when (e.eventType) {
             // The "Copy" entry of a menu, or a copy button in some app.
             AccessibilityEvent.TYPE_VIEW_CLICKED -> said.length < 40 && words.any { said.contains(it) }
             // Android's own "copied" bubble, or a toast that says so.
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> pkg == "com.android.systemui" && said.contains("clipboard")
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> pkg == "com.android.systemui" && said.length < 60 && said.contains("clipboard")
             AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> e.className?.contains("Toast") == true && (said.contains("clipboard") || said.contains("copied"))
             AccessibilityEvent.TYPE_ANNOUNCEMENT -> said.contains("clipboard") || said.contains("copied")
             // Pressing Copy lets go of the selected words. So does tapping away, and then the read finds nothing new.
