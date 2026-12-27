@@ -14,7 +14,10 @@ pub fn run(e: &Engine, cmd: &Value, blob: Vec<u8>) -> io::Result<Value> {
         "open_pairing" => Ok({ e.open_pairing(); Value::Null }),
         "close_pairing" => Ok({ e.close_pairing(); Value::Null }),
         "join_uri" => e.join_uri(&s("uri")).map(|_| Value::Null),
-        "join_code" => e.join_code(&s("code")).map(|_| Value::Null),
+        "join_code" => {
+            let h = cmd["hints"].as_array().into_iter().flatten().filter_map(|x| x.as_str()?.parse().ok()).collect();
+            e.join_code(&s("code"), h).map(|_| Value::Null)
+        }
         "unpair" => Ok({ e.unpair(&s("id")); Value::Null }),
         "nudge" => Ok({ e.nudge(); Value::Null }),
         "name" => Ok({ e.set_name(&s("name")); Value::Null }),

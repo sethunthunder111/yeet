@@ -104,9 +104,15 @@ object Link {
         work.post {
             runCatching {
                 start()
-                Core.ask(if (uri != null) obj("do" to "join_uri", "uri" to uri) else obj("do" to "join_code", "code" to code))
+                Core.ask(if (uri != null) obj("do" to "join_uri", "uri" to uri) else obj("do" to "join_code", "code" to code, "hints" to gateways()))
             }.onFailure { main.post { pairing = false; pairError = it.message } }
         }
+    }
+
+    /** If the laptop is the hotspot, it is also the gateway. */
+    private fun gateways() = JSONArray().apply {
+        val cm = app.getSystemService(android.net.ConnectivityManager::class.java)
+        cm.getLinkProperties(cm.activeNetwork)?.routes?.filter { it.isDefaultRoute }?.mapNotNull { it.gateway?.hostAddress }?.forEach { put(it) }
     }
 
     // ---- events from the core ----

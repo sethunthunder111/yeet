@@ -1,0 +1,273 @@
+#!/usr/bin/env python3
+"""Drives the real APK on an emulator, with yeet-cli playing the laptop.
+tests/android.py <yeet-cli> <apk> <out dir>"""
+import hashlib, json, os, re, subprocess, sys, threading, time
+import xml.etree.ElementTree as ET
+
+CLI, APK, OUT = sys.argv[1:4]
+os.makedirs(OUT, exist_ok=True)
+PKG = "app.carry.sync"
+W = "/tmp/yeet-host"
+failed = []
+
+
+def sh(*a, t=60):
+    return subprocess.run(["adb", *a], capture_output=True, text=True, timeout=t)
+
+
+def adb(cmd, t=60):
+    r = sh("shell", cmd, t=t)
+    return (r.stdout + r.stderr).strip()
+
+
+def check(name, ok, extra=""):
+    print(f"{'PASS' if ok else 'FAIL'}  {name}" + (f"  {extra}" if extra != "" else ""), flush=True)
+    if not ok:
+        failed.append(name)
+        shot("failed-" + re.sub(r"\W+", "-", name)[:40])
+
+
+def until(f, s=10):
+    end = time.time() + s
+    while True:
+        v = f()
+        if v:
+            return v
+        if time.time() > end:
+            return None
+        time.sleep(0.1)
+
+
+def shot(name):
+    with open(f"{OUT}/{name}.png", "wb") as f:
+        subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, timeout=30)
+
+
+def ui():
+    adb("uiautomator dump /sdcard/u.xml")
+    try:
+        return ET.fromstring(sh("exec-out", "cat", "/sdcard/u.xml").stdout)
+    except ET.ParseError:
+        return ET.Element("x")
+
+
+def find(rx, tree=None):
+    for n in (tree if tree is not None else ui()).iter():
+        for k in ("text", "content-desc"):
+            if re.search(rx, n.get(k) or ""):
+                a = list(map(int, re.findall(r"-?\d+", n.get("bounds"))))
+                return (a[0] + a[2]) // 2, (a[1] + a[3]) // 2
+    return None
+
+
+def tap(rx, s=12):
+    p = until(lambda: find(rx), s)
+    if p:
+        adb(f"input tap {p[0]} {p[1]}")
+    return p
+
+
+class Host:
+    def __init__(self):
+        os.makedirs(W, exist_ok=True)
+        self.seen = []
+        self.p = subprocess.Popen([CLI, W + "/d", W + "/in", "LAPTOP", "desktop", "47631"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for l in self.p.stdout:
+            e = json.loads(l)
+            e["at"] = time.time()
+            self.seen.append(e)
+
+    def say(self, **c):
+        self.p.stdin.write(json.dumps(c) + "\n")
+        self.p.stdin.flush()
+
+    def tell(self, body, blob=None):
+        self.say(do="app", body=body, **({"blob_path": blob} if blob else {}))
+
+    def got(self, f, s=10, since=0):
+        return until(lambda: next((e for e in list(self.seen) if e["at"] >= since and f(e)), None), s)
+
+    def body(self, k, s=10, since=0, **kv):
+        return self.got(lambda e: (b := e.get("body") or {}).get("k") == k and all(b.get(x) == y for x, y in kv.items()), s, since)
+
+    def end(self, sending, s=120, since=0):
+        return self.got(lambda e: e.get("e") == "transfer" and e["sending"] == sending and e["state"] in ("done", "failed", "stopped"), s, since)
+
+
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        while b := f.read(1 << 20):
+            h.update(b)
+    return h.hexdigest()
+
+
+def mbps(e):
+    return f"{e['total'] / max(e['ms'], 1) / 1000:.0f} MB/s on the emulator" if e else "no result"
+
+
+sdk = int(adb("getprop ro.build.version.sdk"))
+print("Android", adb("getprop ro.build.version.release"), "sdk", sdk)
+r = sh("install", "-r", APK, t=180)
+check("installs", "Success" in r.stdout, r.stdout + r.stderr if "Success" not in r.stdout else "")
+adb("pm grant app.carry.sync android.permission.POST_NOTIFICATIONS")
+adb("settings put system screen_off_timeout 1800000; svc power stayon true; input keyevent 82; wm dismiss-keyguard")
+adb("logcat -c")
+h = Host()
+h.say(do="open_pairing")
+code = h.got(lambda e: e.get("e") == "pair_code")["code"]
+
+adb(f"am start -W -n {PKG}/.MainActivity", t=90)
+until(lambda: find("Type it instead"), 40)
+shot("1-first-start")
+
+# ---- pairing through the real screens ----
+wrong = "111111" if code != "111111" else "222222"
+tap("Type it instead"); time.sleep(1); adb(f"input text {wrong}")
+check("a wrong code is refused, and says so", until(lambda: find("[Ww]rong code"), 30) and not h.got(lambda e: e.get("e") == "paired", 0.1))
+if not find("Type it instead"):
+    adb("input keyevent 4")
+tap("Type it instead"); time.sleep(1); adb(f"input text {code}")
+check("pairs with the typed code", h.got(lambda e: e.get("e") == "online", 30))
+time.sleep(1.5); shot("2-paired")
+check("battery level arrives", h.body("battery", 5))
+
+adb(f"cmd deviceidle whitelist +{PKG}; pm grant {PKG} android.permission.READ_MEDIA_IMAGES; cmd notification allow_listener {PKG}/{PKG}.Notes")
+adb(f"am start -n {PKG}/.MainActivity"); time.sleep(1.5); shot("3-less-to-set-up")
+adb("input keyevent 3"); time.sleep(1)
+
+# ---- screenshots, with the app in the background ----
+t0 = time.time(); adb("input keyevent 120")
+e = h.body("clip", 20, t0, kind="image", shot=True)
+check("a phone screenshot goes to the laptop by itself", e and e["blob_len"] > 1000, f"{e['at'] - t0:.1f} s after the key press, {e['blob_len'] // 1000} KB" if e else "")
+time.sleep(2); n = sum(1 for e in h.seen if (e.get("body") or {}).get("shot"))
+check("and only once", n == 1, n)
+
+# ---- clipboard, laptop to phone, app in the background ----
+h.tell({"k": "clip", "kind": "text", "text": "hello-from-laptop"}); time.sleep(1)
+
+
+def field():
+    adb("am start -a android.settings.APP_SEARCH_SETTINGS" if False else "am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact"); time.sleep(3)
+    t = ui()
+    for x in t.iter():
+        if "EditText" in (x.get("class") or ""):
+            a = list(map(int, re.findall(r"\d+", x.get("bounds"))))
+            adb(f"input tap {(a[0] + a[2]) // 2} {(a[1] + a[3]) // 2}"); time.sleep(1)
+            return True
+    return False
+
+
+ok = field()
+adb("input keyevent 279"); time.sleep(1)
+check("text copied on the laptop pastes on the phone", ok and find("hello-from-laptop")); shot("4-pasted")
+
+# ---- clipboard, phone to laptop, with one tap ----
+adb("cmd statusbar add-tile app.carry.sync/.ClipTile")
+adb("input keycombination 113 29; input keycombination 113 31") # ctrl+A, ctrl+C
+adb("input text zz"); adb("input keycombination 113 29; input keycombination 113 31"); time.sleep(.5)
+t0 = time.time(); adb("cmd statusbar click-tile app.carry.sync/.ClipTile")
+e = h.body("clip", 10, t0, kind="text")
+check("one tap on the tile sends the phone's clipboard", e and e["body"]["text"].endswith("zz"), e and e["body"]["text"])
+time.sleep(3)
+
+# ---- clipboard, phone to laptop, no tap ----
+adb(f"settings put secure enabled_accessibility_services {PKG}/{PKG}.CopyWatch; settings put secure accessibility_enabled 1"); time.sleep(2)
+adb("cmd statusbar collapse"); field(); adb("input keycombination 113 29"); adb("input text auto-copy-test"); time.sleep(.5)
+p = find("auto-copy-test")
+if p:
+    adb(f"input swipe {p[0]} {p[1]} {p[0]} {p[1]} 900"); time.sleep(1)
+    sel = tap("^Select all$", 3); time.sleep(1)
+    shot("5-selected"); t0 = time.time(); c = tap("^Copy$", 5)
+    e = h.body("clip", 8, t0, kind="text")
+    check("copy on the phone reaches the laptop with no tap", e and "auto-copy-test" in e["body"]["text"], f"{e['at'] - t0:.1f} s after pressing Copy (counts the test tool's own delay)" if e else f"field {p} copy {c}")
+    time.sleep(.5); shot("6-after-copy")
+else:
+    check("copy on the phone reaches the laptop with no tap", False, "no text field")
+
+# ---- notifications ----
+t0 = time.time()
+adb("cmd notification post -S bigtext -t 'Amma' tag1 'Lunch is ready'")
+e = h.body("notif", 10, t0, title="Amma")
+check("a notification goes to the laptop, with icon", e and "Lunch" in e["body"]["text"] and e.get("blob_len", 0) > 200)
+if e:
+    h.tell({"k": "notif_dismiss", "key": e["body"]["key"]})
+    check("dismissing it on the laptop clears it on the phone", until(lambda: "tag1" not in adb("dumpsys notification --noredact | grep 'NotificationRecord'"), 8))
+t0 = time.time(); sh("emu", "sms", "send", "5551234", "Are you home yet")
+e = h.body("notif", 20, t0)
+print("text message:", json.dumps(e and {**e["body"], "key": "..."}))
+if e and e["body"].get("reply") is not None:
+    h.tell({"k": "notif_reply", "key": e["body"]["key"], "i": e["body"]["reply"], "text": "yes from the laptop"})
+    adb("su 0 true")
+    check("a reply typed on the laptop is sent by the phone", until(lambda: "yes from the laptop" in adb("content query --uri content://sms --projection body:type"), 12))
+t0 = time.time(); sh("emu", "sms", "send", "5559999", "Your verification code is 482913")
+e = h.body("notif", 15, t0)
+print(f"login code on sdk {sdk}:", e and e["body"]["text"])
+if sdk < 35:
+    check("login codes come through on this Android", e and "482913" in e["body"]["text"])
+
+# ---- ring ----
+h.tell({"k": "ring", "on": True})
+check("rings on request", h.body("ringing", 8, on=True) and until(lambda: "app.carry.sync" in adb("dumpsys audio | grep -i 'state:started'") or "started" in adb("dumpsys audio | grep -A2 USAGE_ALARM"), 6))
+h.tell({"k": "ring", "on": False}); check("and stops", h.body("ringing", 8, on=False))
+
+# ---- files ----
+big = W + "/movie.bin"
+subprocess.run(f"head -c {300 << 20} /dev/urandom > {big}", shell=True, check=True)
+t0 = time.time(); h.say(do="send", files=[{"path": big}]); time.sleep(.2)
+adb(f"am start -n {PKG}/.MainActivity"); time.sleep(.6); shot("7-receiving")
+e = h.end(True, 180, t0)
+D = "/sdcard/Download/Yeet"
+check("300 MB laptop to phone, same bytes", e and e["state"] == "done" and adb(f"sha256sum {D}/movie.bin", 90).startswith(sha(big)), mbps(e))
+
+small = W + "/Trip"
+for i in range(1000):
+    os.makedirs(f"{small}/{i % 9}", exist_ok=True)
+    open(f"{small}/{i % 9}/{i}.jpg", "wb").write(os.urandom(20000 + i * 60))
+t0 = time.time(); h.say(do="send", files=[{"path": small}])
+e = h.end(True, 180, t0)
+want = {f"{i % 9}/{i}.jpg": hashlib.md5(open(f"{small}/{i % 9}/{i}.jpg", "rb").read()).hexdigest() for i in range(1000)}
+have = {l.split("  ")[1][2:]: l.split()[0] for l in adb(f"cd {D}/Trip && find . -type f -exec md5sum {{}} +", 90).splitlines() if "  " in l}
+check("1000 small files in folders, same bytes", e and e["state"] == "done" and want == have, f"{e['ms'] / 1000:.1f} s" if e else "")
+
+adb(f"mkdir -p /sdcard/DCIM/t; cp {D}/movie.bin '/sdcard/DCIM/t/my clip.mp4'")
+adb("content call --uri content://media --method scan_file --arg '/sdcard/DCIM/t/my clip.mp4'"); time.sleep(3)
+row = adb("content query --uri content://media/external/video/media --projection _id:_display_name")
+mid = re.search(r"_id=(\d+), _display_name=my clip", row)
+if mid:
+    t0 = time.time()
+    adb(f"am start -a android.intent.action.SEND -t video/mp4 --eu android.intent.extra.STREAM content://media/external/video/media/{mid[1]} --grant-read-uri-permission -n {PKG}/.ShareActivity")
+    e = h.end(False, 180, t0)
+    check("300 MB phone to laptop from the share sheet, same bytes", e and e["state"] == "done" and sha(e["paths"][0]) == sha(big), mbps(e) + " " + str(e and e.get("error")))
+else:
+    check("300 MB phone to laptop from the share sheet, same bytes", False, "media row missing: " + row[:200])
+
+# ---- cable pulled halfway ----
+huge = W + "/huge.bin"
+subprocess.run(f"head -c {900 << 20} /dev/urandom > {huge}", shell=True, check=True)
+t0 = time.time(); h.say(do="send", files=[{"path": huge}])
+h.got(lambda e: e.get("e") == "transfer" and e["name"] == "huge.bin" and e["bytes"] > e["total"] * .3, 60, t0)
+adb("cmd connectivity airplane-mode enable"); off = h.got(lambda e: e.get("e") == "offline", 90, t0); time.sleep(2)
+at = max((e["bytes"] for e in h.seen if e.get("name") == "huge.bin"), default=0)
+t1 = time.time(); adb("cmd connectivity airplane-mode disable")
+e = h.end(True, 200, t0)
+low = min((x["bytes"] for x in h.seen if x.get("name") == "huge.bin" and x["at"] > t1 + 1 and x["bytes"] > 0), default=0)
+check("900 MB survives losing the network halfway, same bytes", e and e["state"] == "done" and adb(f"sha256sum {D}/huge.bin", 90).startswith(sha(huge)), f"cut at {at >> 20} MB, went on from {low >> 20} MB")
+adb(f"am start -n {PKG}/.MainActivity"); time.sleep(1); shot("8-files")
+check("nothing half finished left behind", "Unfinished" not in adb(f"ls {D}"))
+
+# ---- after a restart of the phone ----
+adb("input keyevent 3")
+t0 = time.time(); sh("reboot"); time.sleep(8); sh("wait-for-device", t=120)
+until(lambda: adb("getprop sys.boot_completed") == "1", 120); t1 = time.time()
+check("reconnects by itself after the phone restarts", h.got(lambda e: e.get("e") == "online", 90, t0 + 5), f"{time.time() - t1:.0f} s after boot")
+
+crash = sh("logcat", "-d", "-b", "crash").stdout
+check("no crashes", PKG not in crash, "\n" + crash[-3000:] if PKG in crash else "")
+open(f"{OUT}/log.txt", "w").write(sh("logcat", "-d", t=60).stdout[-400000:])
+h.p.stdin.write("quit\n"); h.p.stdin.flush()
+print(f"{len(failed)} failed: {failed}" if failed else "all good")
+sys.exit(bool(failed))

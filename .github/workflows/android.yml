@@ -42,3 +42,40 @@ jobs:
             android/app/build/outputs/apk/release/*.apk
             target/release/yeet-cli
           retention-days: 5
+  use-it:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34, 36]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: apk-unsigned}
+      - name: Throwaway signature for this test
+        run: |
+          keytool -genkeypair -keystore t.jks -storepass test1234 -alias t -keyalg RSA -keysize 2048 -validity 30 -dname CN=test
+          B=$ANDROID_HOME/build-tools/36.0.0
+          $B/zipalign -P 16 -f 4 android/app/build/outputs/apk/release/app-release-unsigned.apk a.apk
+          $B/apksigner sign --ks t.jks --ks-pass pass:test1234 --out yeet.apk a.apk
+          $B/apksigner verify yeet.apk
+          chmod +x target/release/yeet-cli
+      - name: Emulator
+        run: |
+          sudo chmod 666 /dev/kvm
+          export PATH=$PATH:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin
+          I="system-images;android-${{ matrix.api }};google_apis;x86_64"
+          yes | sdkmanager --install emulator "$I" > /dev/null
+          echo no | avdmanager create avd -n t -k "$I" -d pixel_5
+          echo "disk.dataPartition.size=8G" >> ~/.android/avd/t.avd/config.ini
+          nohup emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 2 > emu.log 2>&1 &
+          timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+      - name: Use it
+        run: |
+          export PATH=$PATH:$ANDROID_HOME/platform-tools
+          python3 tests/android.py target/release/yeet-cli yeet.apk shots
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: 'android-shots-${{ matrix.api }}', path: shots, retention-days: 5}

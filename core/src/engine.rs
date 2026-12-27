@@ -12,7 +12,7 @@ use serde::Serialize;
 use std::{
     collections::{HashMap, VecDeque},
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
@@ -233,13 +233,14 @@ impl Engine {
         self.join(code, Some(host), addrs);
         Ok(())
     }
-    /// From a typed code.
-    pub fn join_code(&self, code: &str) -> io::Result<()> {
+    /// From a typed code. `hints`: addresses worth trying besides asking around,
+    /// like the hotspot this device is on.
+    pub fn join_code(&self, code: &str, hints: Vec<IpAddr>) -> io::Result<()> {
         let c: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
         if c.len() != 6 {
             return Err(other("the code has 6 digits"));
         }
-        self.join(c, None, vec![]);
+        self.join(c, None, hints.into_iter().map(|a| (a, proto::DEFAULT_PORT).into()).collect());
         Ok(())
     }
     fn join(&self, code: String, host: Option<DeviceId>, addrs: Vec<SocketAddr>) {
