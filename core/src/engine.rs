@@ -1,6 +1,7 @@
 //! Keeps the link to each paired device alive and runs transfers over it.
 
 use crate::{
+    cable::{self, Shelf},
     discovery::{self, Beacon},
     identity::{DeviceId, Identity, Peers},
     pairing,
@@ -107,6 +108,16 @@ struct Joining {
 
 type OutKey = (DeviceId, String);
 
+#[derive(Clone)]
+enum Way {
+    /// We open connections to this address.
+    Dial(SocketAddr),
+    /// The other side opens connections to us.
+    Wait,
+    /// Packs in a folder both can reach over a cable.
+    Cable(Arc<dyn Shelf>),
+}
+
 struct Inner {
     id: Arc<Identity>,
     tls: Tls,
@@ -130,8 +141,8 @@ struct Inner {
     received: Mutex<VecDeque<OutKey>>,
     kick: Notify,
     counter: AtomicU64,
-    /// A faster way for file data only. An address: we dial it. None: the other side dials us.
-    fast: Mutex<HashMap<DeviceId, Option<SocketAddr>>>,
+    /// A faster way for file data only.
+    fast: Mutex<HashMap<DeviceId, Way>>,
     routes: AtomicU64,
 }
 
@@ -327,7 +338,12 @@ impl Engine {
 
     /// Send file data another way from now on, also what is under way. The session stays where it is.
     pub fn set_fast(&self, peer: &str, dial: Option<SocketAddr>) {
-        self.inner.fast.lock().unwrap().insert(peer.into(), dial);
+        self.inner.fast.lock().unwrap().insert(peer.into(), dial.map_or(Way::Wait, Way::Dial));
+        self.inner.rerouted(peer);
+    }
+    /// Over a cable. Small batches keep using the network, they'd only wait.
+    pub fn set_cable(&self, peer: &str, shelf: Arc<dyn Shelf>) {
+        self.inner.fast.lock().unwrap().insert(peer.into(), Way::Cable(shelf));
         self.inner.rerouted(peer);
     }
     pub fn clear_fast(&self, peer: &str) {
@@ -426,8 +442,15 @@ impl Inner {
     /// Where this side should open file connections to, if it is the one to open them.
     fn dials(&self, peer: &str, s: &Session) -> Option<SocketAddr> {
         match self.fast.lock().unwrap().get(peer) {
-            Some(a) => *a,
-            None => s.dialed.then_some(s.addr),
+            Some(Way::Dial(a)) => Some(*a),
+            Some(Way::Wait) => None,
+            Some(Way::Cable(_)) | None => s.dialed.then_some(s.addr),
+        }
+    }
+    fn cable(&self, peer: &str, total: u64) -> Option<Arc<dyn Shelf>> {
+        match self.fast.lock().unwrap().get(peer) {
+            Some(Way::Cable(s)) if total > 8 * transfer::PIECE => Some(s.clone()),
+            _ => None,
         }
     }
 
@@ -663,9 +686,10 @@ async fn receive_worker(i: Arc<Inner>, peer: DeviceId, inc: Arc<Incoming>) {
                 // Ask for what is missing on a new link, or when the current streams dried up.
                 let quiet = inc.prog.idle();
                 let way = i.routes.load(Relaxed);
-                let fast = i.fast.lock().unwrap().contains_key(&peer);
-                let slow = Duration::from_secs(if fast { 6 } else { 15 });
-                let dry = inc.live.load(Relaxed) == 0 && quiet > Duration::from_millis(if fast { 4500 } else { 1500 });
+                let cable = i.cable(&peer, inc.prog.total).is_some();
+                let fast = cable || matches!(i.fast.lock().unwrap().get(&peer), Some(Way::Dial(_) | Way::Wait));
+                let slow = Duration::from_secs(if fast && !cable { 6 } else { 15 });
+                let dry = !cable && inc.live.load(Relaxed) == 0 && quiet > Duration::from_millis(if fast { 4500 } else { 1500 });
                 if asked_on != s.n || asked_way != way || dry || quiet > slow {
                     if asked_on == s.n && asked_way == way && fast && inc.attempt.load(Relaxed) > 0 {
                         // It had its chance. The normal link still works.
@@ -689,7 +713,9 @@ async fn receive_worker(i: Arc<Inner>, peer: DeviceId, inc: Arc<Incoming>) {
                     if s.tx.send(f).await.is_ok() {
                         asked_on = s.n;
                         asked_way = way;
-                        if let Some(a) = i.dials(&peer, &s) {
+                        if cable {
+                            // The sender leaves packs and says so.
+                        } else if let Some(a) = i.dials(&peer, &s) {
                             open_streams(&i, &peer, a, &inc.id, attempt, streams);
                         }
                     }
@@ -724,7 +750,7 @@ fn open_streams(i: &Arc<Inner>, peer: &str, addr: SocketAddr, transfer: &str, at
                 let mut st = match i.dial(addr, Some(&peer)).await {
                     Ok(x) => x.0,
                     Err(e) => {
-                        if i.fast.lock().unwrap().get(&peer) == Some(&Some(addr)) {
+                        if matches!(i.fast.lock().unwrap().get(&peer), Some(Way::Dial(a)) if *a == addr) {
                             i.lose_fast(&peer);
                         }
                         return Err(e);
@@ -735,6 +761,70 @@ fn open_streams(i: &Arc<Inner>, peer: &str, addr: SocketAddr, transfer: &str, at
             };
             let _: io::Result<()> = r.await;
         });
+    }
+}
+
+/// Send by cable: a pack at a time, two in the folder at most.
+async fn leave_packs(i: Arc<Inner>, peer: DeviceId, o: Arc<Outgoing>, shelf: Arc<dyn Shelf>, attempt: u32) {
+    let room = Arc::new(Semaphore::new(2));
+    {
+        let mut r = o.room.lock().unwrap();
+        if r.0 >= attempt {
+            return;
+        }
+        *r = (attempt, room.clone());
+    }
+    let key = random::<32>();
+    let mut left = VecDeque::new();
+    for n in 0u32.. {
+        match tokio::time::timeout(Duration::from_secs(20), room.acquire()).await {
+            Ok(Ok(p)) => p.forget(),
+            _ => {
+                if o.room.lock().unwrap().0 == attempt && !o.prog.finished.load(Relaxed) && i.outgoing.lock().unwrap().contains_key(&(peer.clone(), o.id.clone())) {
+                    i.lose_fast(&peer);
+                }
+                break;
+            }
+        }
+        let name = cable::new_name();
+        let (o2, sh, nm) = (o.clone(), shelf.clone(), name.clone());
+        let r = tokio::task::spawn_blocking(move || {
+            let b = o2.pack(attempt)?;
+            if b.is_empty() {
+                return Ok(None);
+            }
+            let len = b.len();
+            sh.put(&nm, &cable::seal(&key, n, b)?).map_err(|e| {
+                sh.remove(&nm);
+                e
+            })?;
+            Ok::<_, io::Error>(Some(len))
+        });
+        match r.await.map_err(io::Error::other).and_then(|x| x) {
+            Ok(Some(len)) => {
+                left.push_back(name.clone());
+                // A pack's headers are 40 bytes a piece. Close enough, and the receiver's count is what decides.
+                o.packed(len - 40 * len.div_ceil(transfer::PIECE as usize + 40));
+                if !i.post(&peer, Msg::Pack { id: o.id.clone(), attempt, n, name, key: hex(&key) }.into()) {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                if o.failed.lock().unwrap().is_none() {
+                    i.lose_fast(&peer);
+                }
+                break;
+            }
+        }
+        while left.len() > 3 {
+            shelf.remove(&left.pop_front().unwrap());
+        }
+    }
+    // Whatever wasn't picked up, once it's clear nobody will.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    for n in left {
+        shelf.remove(&n);
     }
 }
 
@@ -913,12 +1003,55 @@ impl Inner {
                 match o {
                     Some(o) => {
                         o.accepted(attempt, &f.blob);
-                        if let Some(a) = self.dials(id, s) {
+                        if let Some(shelf) = self.cable(id, o.prog.total) {
+                            tokio::spawn(leave_packs(self.clone(), id.to_string(), o, shelf, attempt));
+                        } else if let Some(a) = self.dials(id, s) {
                             open_streams(self, id, a, &tid, attempt, streams);
                         }
                     }
                     None => {
                         let _ = s.tx.try_send(Msg::Stop { id: tid, why: "the sender forgot about it".into() }.into());
+                    }
+                }
+            }
+            Msg::Pack { id: tid, attempt, n, name, key } => {
+                let inc = self.incoming.lock().unwrap().get(&(id.to_string(), tid.clone())).cloned();
+                let shelf = match self.fast.lock().unwrap().get(id) {
+                    Some(Way::Cable(s)) => s.clone(),
+                    _ => return,
+                };
+                if !cable::good_name(&name) {
+                    return;
+                }
+                let (me, id, s) = (self.clone(), id.to_string(), s.clone());
+                tokio::spawn(async move {
+                    let (sh, nm) = (shelf.clone(), name.clone());
+                    let r = tokio::task::spawn_blocking(move || {
+                        let Some(inc) = inc.filter(|x| x.attempt.load(Relaxed) == attempt) else { return Ok(None) };
+                        let k = proto::unhex(&key).ok_or_else(|| other("bad key"))?;
+                        let sealed = sh.get(&nm)?;
+                        // Free the space before writing the same bytes again.
+                        sh.remove(&nm);
+                        inc.unpack(&cable::unseal(&k, n, sealed)?).map(|_| Some(inc.clone()))
+                    });
+                    let r = r.await.map_err(io::Error::other).and_then(|x| x);
+                    shelf.remove(&name);
+                    match r {
+                        Ok(x) => {
+                            if let Some(inc) = x {
+                                inc.prog.wake.notify_one();
+                            }
+                            let _ = s.tx.send(Msg::PackOk { id: tid, attempt }.into()).await;
+                        }
+                        Err(_) => me.lose_fast(&id),
+                    }
+                });
+            }
+            Msg::PackOk { id: tid, attempt } => {
+                if let Some(o) = self.outgoing.lock().unwrap().get(&(id.to_string(), tid)) {
+                    let r = o.room.lock().unwrap();
+                    if r.0 == attempt {
+                        r.1.add_permits(1);
                     }
                 }
             }

@@ -4,6 +4,7 @@ mod clip;
 mod codes;
 mod hotspot;
 mod toast;
+mod usb;
 
 use clip::{Clip, Clipboard};
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,15 @@ struct Live {
 }
 
 #[derive(Default)]
+struct Usb {
+    able: HashSet<String>,
+    phone: Option<Arc<usb::Phone>>,
+    /// Peer and device, while the phone checks its side.
+    trying: Option<(String, String)>,
+    using: Option<(String, String)>,
+}
+
+#[derive(Default)]
 struct Direct {
     spot: Option<hotspot::Spot>,
     /// Phones that said they can join.
@@ -88,6 +98,7 @@ struct Shared {
     icon_dir: PathBuf,
     live: Mutex<Live>,
     direct: Mutex<Direct>,
+    cable: Mutex<Usb>,
     log: PathBuf,
 }
 type App = Arc<Shared>;
@@ -162,12 +173,96 @@ fn trail(s: &App, line: &str) {
     }
 }
 
+/// Notice the phone on a cable, and use it for files while it's there.
+fn watch_usb(h: AppHandle, s: App) {
+    let mut seen: Vec<String> = vec![];
+    let mut said = String::new();
+    let mut say = move |s: &App, t: String| {
+        if t != said {
+            trail(s, &t);
+            said = t;
+        }
+    };
+    let mut skip: HashMap<String, Instant> = HashMap::new();
+    loop {
+        std::thread::sleep(Duration::from_secs(3));
+        let on: Vec<String> = s.e().peers().into_iter().filter(|p| p.2).map(|p| p.0).collect();
+        let now_in = if on.is_empty() { vec![] } else { usb::plugged() };
+        let (using, able) = {
+            let c = s.cable.lock().unwrap();
+            (c.using.clone(), c.able.clone())
+        };
+        if let Some((peer, dev)) = &using {
+            if !now_in.contains(dev) || !on.contains(peer) {
+                drop_cable(&h, &s, "unplugged");
+            }
+            seen = now_in;
+            continue;
+        }
+        for dev in &now_in {
+            if skip.get(dev).is_some_and(|t| Instant::now() < *t) && seen.contains(dev) {
+                continue;
+            }
+            if !on.iter().any(|p| able.contains(p)) {
+                continue;
+            }
+            match usb::Phone::open(dev) {
+                Ok(Some((who, phone))) => {
+                    let Some(peer) = on.iter().find(|p| who.len() == 16 && p.starts_with(&who)).cloned() else { continue };
+                    // Prove it works before files depend on it.
+                    let test = yeet_core::cable::new_name();
+                    if let Err(e) = yeet_core::cable::Shelf::put(&phone, &test, b"hello") {
+                        say(&s, format!("cable: can't write to the phone: {e}"));
+                        skip.insert(dev.clone(), Instant::now() + Duration::from_secs(60));
+                        continue;
+                    }
+                    {
+                        let mut c = s.cable.lock().unwrap();
+                        c.phone = Some(Arc::new(phone));
+                        c.trying = Some((peer.clone(), dev.clone()));
+                    }
+                    say(&s, "cable: phone found".into());
+                    s.e().send_app(Some(&peer), json!({"k": "cable", "test": test}), vec![]);
+                    // Its answer comes as a message. Without one, look again in a while.
+                    skip.insert(dev.clone(), Instant::now() + Duration::from_secs(60));
+                }
+                // Nothing to see until the person presses Allow on the phone. Look again soon.
+                Ok(None) => say(&s, "cable: something is plugged in, but it shows no Yeet folder. Was Allow pressed on the phone?".into()),
+                Err(e) => {
+                    say(&s, format!("cable: Windows can't open the device: {e}"));
+                    skip.insert(dev.clone(), Instant::now() + Duration::from_secs(20));
+                }
+            }
+        }
+        seen = now_in;
+    }
+}
+
+fn drop_cable(h: &AppHandle, s: &App, why: &str) {
+    let was = {
+        let mut c = s.cable.lock().unwrap();
+        c.phone = None;
+        c.trying = None;
+        c.using.take()
+    };
+    if let Some((peer, _)) = was {
+        trail(s, &format!("cable off: {why}"));
+        s.live.lock().unwrap().route = None;
+        s.e().clear_fast(&peer);
+        s.e().send_app(Some(&peer), json!({"k": "cable_off"}), vec![]);
+        refresh(h);
+    }
+}
+
 /// Batches with more than this left are worth a hotspot of their own. Smaller ones are done before it's up.
 const WORTH_IT: u64 = 100_000_000;
 
 /// Bring up the laptop's hotspot next to a running transfer, watch it, take it down. The files keep
 /// moving over the shared network meanwhile, and go back to it if anything here fails.
 fn go_direct(h: &AppHandle, s: &App, peer: String) {
+    if s.cable.lock().unwrap().using.is_some() {
+        return;
+    }
     {
         let mut d = s.direct.lock().unwrap();
         if d.busy || !d.able.contains(&peer) || d.rest.is_some_and(|t| Instant::now() < t) {
@@ -192,7 +287,11 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
             loop {
                 std::thread::sleep(Duration::from_secs(1));
                 {
+                    let wired = s.cable.lock().unwrap().using.is_some();
                     let mut d = s.direct.lock().unwrap();
+                    if wired {
+                        return Ok(());
+                    }
                     if let Some(w) = d.gone.take() {
                         return Err(w);
                     }
@@ -223,13 +322,18 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
                 }
             }
         })();
-        s.e().clear_fast(&peer);
-        s.e().send_app(Some(&peer), json!({"k": "direct_off"}), vec![]);
+        let wired = s.cable.lock().unwrap().using.is_some();
+        if !wired {
+            s.e().clear_fast(&peer);
+        }
+        s.e().send_app(Some(&peer), json!({"k": "direct_off", "keep": wired}), vec![]);
         let spot = s.direct.lock().unwrap().spot.take();
         if let Some(x) = spot {
             hotspot::stop(&x);
         }
-        s.live.lock().unwrap().route = None;
+        if !wired {
+            s.live.lock().unwrap().route = None;
+        }
         trail(&s, &match &why { Ok(()) => "hotspot off, files are done".into(), Err(e) => format!("no hotspot: {e}") });
         let mut d = s.direct.lock().unwrap();
         d.busy = false;
@@ -308,6 +412,7 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
             l.ringing = false;
             drop(l);
             s.direct.lock().unwrap().able.remove(&id);
+            s.cable.lock().unwrap().able.remove(&id);
             trail(&s, "phone disconnected");
         }
         Event::Unpaired { id } => {
@@ -315,7 +420,8 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
             l.notes.retain(|n| n.peer != id);
         }
         Event::Online { .. } => trail(&s, "phone connected"),
-        Event::RouteLost { id: _ } => s.direct.lock().unwrap().gone = Some("the phone lost the hotspot".into()),
+        Event::RouteLost { .. } if s.cable.lock().unwrap().using.is_some() => drop_cable(h, &s, "it stopped answering"),
+        Event::RouteLost { .. } => s.direct.lock().unwrap().gone = Some("the phone lost the hotspot".into()),
         Event::App { id, body } => on_message(h, &s, id, body, blob),
     }
     refresh(h);
@@ -399,9 +505,28 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
             let mut d = s.direct.lock().unwrap();
             if m["on"] == true { d.able.insert(id) } else { d.able.remove(&id) };
         }
+        "can_cable" => {
+            s.cable.lock().unwrap().able.insert(id);
+        }
+        // The phone read our test file, so both sides see the same folder.
+        "cable_ok" => {
+            let mut c = s.cable.lock().unwrap();
+            if let (Some(p), Some(t)) = (c.phone.clone(), c.trying.take_if(|t| t.0 == id)) {
+                c.using = Some(t);
+                drop(c);
+                s.e().set_cable(&id, p);
+                s.live.lock().unwrap().route = Some("USB cable".into());
+                trail(s, "cable on");
+            }
+        }
+        "cable_no" => {
+            trail(s, &format!("cable: phone said {}", str("why").chars().filter(|c| !c.is_control()).take(120).collect::<String>()));
+            s.cable.lock().unwrap().trying = None;
+            drop_cable(h, s, "the phone lost it");
+        }
         "direct_ok" => {
             let mut d = s.direct.lock().unwrap();
-            if d.busy && d.spot.is_some() {
+            if d.busy && d.spot.is_some() && s.cable.lock().unwrap().using.is_none() {
                 d.joined = true;
                 drop(d);
                 s.e().set_fast(&id, None);
@@ -682,6 +807,7 @@ fn main() {
                 icon_dir,
                 live: Default::default(),
                 direct: Default::default(),
+                cable: Default::default(),
                 log: home.join("connection.log"),
             });
             a.manage(app.clone());
@@ -705,6 +831,8 @@ fn main() {
             let icon_png = home.join("app.png");
             let _ = fs::write(&icon_png, include_bytes!("../icons/128x128.png"));
             toast::register(APP, &icon_png);
+            let (h9, s9) = (h.clone(), app.clone());
+            std::thread::spawn(move || watch_usb(h9, s9));
             // One of ours, left on by a crash or a power cut.
             std::thread::spawn(hotspot::tidy);
 

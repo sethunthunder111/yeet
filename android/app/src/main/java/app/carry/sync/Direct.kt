@@ -96,7 +96,7 @@ object Direct {
             m.removeGroup(c, null)
             Link.main.postDelayed({ runCatching { c.close() } }, 1500)
         }
-        if (id != null) Link.work.post { runCatching { Core.ask(obj("do" to "fast", "id" to id)) } }
+        if (id != null) Link.work.post { if (!Cable.on) runCatching { Core.ask(obj("do" to "fast", "id" to id)) } }
     }
 }
 

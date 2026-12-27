@@ -87,7 +87,7 @@ check("one press copies a login code", !!(await until(() => ps("Get-Clipboard") 
 const hash = (f) => new Promise((r) => { const h = createHash("sha256"); createReadStream(f).on("data", (d) => h.update(d)).on("end", () => r(h.digest("hex"))); });
 const make = (f, mb) => { const fd = openSync(f, "w"), b = randomBytes(1 << 20); for (let i = 0; i < mb; i++) { b.writeUInt32LE(i, 0); writeSync(fd, b); } closeSync(fd); };
 const big = join(tmp, "movie.bin"); make(big, 1024);
-tell({ k: "can_direct", on: true }); await sleep(500);
+tell({ k: "can_cable" }); tell({ k: "can_direct", on: true }); await sleep(500);
 seen.length = 0; say({ do: "send", files: [{ path: big }] });
 await until(() => js("ball.live && ball.live.bytes/ball.live.total>0.4"), 20000); await shot("receiving");
 let e = await got((e) => e.e === "transfer" && ["done", "failed"].includes(e.state), 60000);

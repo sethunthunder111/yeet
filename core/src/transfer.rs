@@ -205,6 +205,8 @@ pub struct Outgoing {
     pub files: Vec<SendFile>,
     plan: Plan,
     queue: Mutex<(u32, VecDeque<u32>)>,
+    /// Room in the cable folder, per attempt.
+    pub room: Mutex<(u32, Arc<tokio::sync::Semaphore>)>,
     pub prog: Progress,
     pub failed: Mutex<Option<String>>,
 }
@@ -219,6 +221,7 @@ impl Outgoing {
             files,
             plan,
             queue: Mutex::new((0, VecDeque::new())),
+            room: Mutex::new((0, Arc::new(tokio::sync::Semaphore::new(0)))),
             prog: Progress::new(total),
             failed: Mutex::new(None),
         })
@@ -288,6 +291,23 @@ impl Outgoing {
             *sf.open.lock().unwrap() = None;
         }
         Ok(b)
+    }
+
+    /// The next few pieces in one block. Empty when nothing is left for this attempt.
+    pub fn pack(&self, attempt: u32) -> io::Result<Vec<u8>> {
+        let mut v = Vec::new();
+        for _ in 0..crate::cable::PACK {
+            let Some(p) = self.next(attempt) else { break };
+            v.extend(self.read_piece(p).inspect_err(|e| {
+                *self.failed.lock().unwrap() = Some(e.to_string());
+                self.prog.wake.notify_one();
+            })?);
+        }
+        Ok(v)
+    }
+    pub fn packed(&self, data: usize) {
+        self.prog.bytes.fetch_add(data as u64, Relaxed);
+        self.prog.touch();
     }
 
     /// Feed one connection until the list is empty.
@@ -516,6 +536,24 @@ impl Incoming {
                 _ => format!("can't save: {e}"),
             });
         }
+    }
+
+    /// Take in one block made by `pack`.
+    pub fn unpack(&self, mut b: &[u8]) -> io::Result<()> {
+        while !b.is_empty() {
+            let bad = || io::Error::other("a pack makes no sense");
+            let (head, rest) = b.split_at_checked(40).ok_or_else(bad)?;
+            let p = u32::from_be_bytes(head[..4].try_into().unwrap());
+            let len = u32::from_be_bytes(head[4..8].try_into().unwrap()) as usize;
+            if self.plan.locate(p).map(|x| x.2) != Some(len) {
+                return Err(bad());
+            }
+            let (data, rest) = rest.split_at_checked(len).ok_or_else(bad)?;
+            self.store(p, head[8..].try_into().unwrap(), data).inspect_err(|e| self.fail_if_disk(e))?;
+            self.prog.touch();
+            b = rest;
+        }
+        Ok(())
     }
 
     /// Drain one connection.

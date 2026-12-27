@@ -405,3 +405,71 @@ fn a_faster_way_is_used_and_losing_it_is_fine() {
         assert_eq!(hash(Path::new(&got.2[0])), hash(&f));
     }
 }
+
+/// Two views of one folder, with a cable that can be pulled.
+struct Usb {
+    dir: PathBuf,
+    up: Arc<AtomicBool>,
+    packs: Arc<AtomicU64>,
+    phone: bool,
+}
+impl yeet_core::cable::Shelf for Usb {
+    fn put(&self, n: &str, d: &[u8]) -> std::io::Result<()> {
+        if !self.phone && !self.up.load(SeqCst) {
+            return Err(std::io::Error::other("unplugged"));
+        }
+        std::thread::sleep(Duration::from_millis(30));
+        // What lies in the folder must not be readable as it is.
+        assert!(!d.windows(20).any(|w| w == [7u8; 20]));
+        self.packs.fetch_add(1, SeqCst);
+        fs::write(self.dir.join(n), d)
+    }
+    fn get(&self, n: &str) -> std::io::Result<Vec<u8>> {
+        if !self.phone && !self.up.load(SeqCst) {
+            return Err(std::io::Error::other("unplugged"));
+        }
+        fs::read(self.dir.join(n))
+    }
+    fn remove(&self, n: &str) {
+        if self.phone {
+            let _ = fs::remove_file(self.dir.join(n));
+        }
+    }
+}
+
+#[test]
+fn files_go_over_the_cable_and_survive_pulling_it() {
+    for (from_phone, pull) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (l, p) = paired_via(None);
+        let (dir_, up, packs) = (dir("usb"), Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
+        let side = |phone| Arc::new(Usb { dir: dir_.clone(), up: up.clone(), packs: packs.clone(), phone });
+        l.e().set_cable(p.e().id(), side(false));
+        p.e().set_cable(l.e().id(), side(true));
+        let f = dir("src").join("film.bin");
+        fs::write(&f, vec![7u8; (300 << 20) + 12345]).unwrap();
+        let (a, b) = if from_phone { (&p, &l) } else { (&l, &p) };
+        a.e().send_files(b.e().id(), vec![Source::Path(f.clone())], "files");
+        if pull {
+            b.wait(20, "a third", |e, _| matches!(e, Event::Transfer(t) if t.bytes > t.total / 3).then_some(()));
+            assert!(packs.load(SeqCst) > 5);
+            up.store(false, SeqCst);
+            // The laptop notices, and its app tells the phone's.
+            l.wait(30, "route lost", |e, _| matches!(e, Event::RouteLost { .. }).then_some(()));
+            p.e().clear_fast(l.e().id());
+        }
+        let end = Instant::now() + Duration::from_secs(60);
+        let there = b.dir.join("in/film.bin");
+        while !there.exists() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(hash(&there), hash(&f));
+        if !pull {
+            assert_eq!(packs.load(SeqCst), 19, "all of it by cable");
+            let end = Instant::now() + Duration::from_secs(30);
+            while !files_under(&dir_).is_empty() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(files_under(&dir_).is_empty(), "packs left behind");
+        }
+    }
+}

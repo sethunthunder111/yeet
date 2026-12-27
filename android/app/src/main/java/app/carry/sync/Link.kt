@@ -74,6 +74,7 @@ object Link {
         val name = Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME) ?: android.os.Build.MODEL
         Core.ask(obj("do" to "start", "data" to File(app.filesDir, "device").path, "out" to folder().path, "name" to name))
         started = true
+        runCatching { Cable.prepare((Core.ask(obj("do" to "status")) as JSONObject).getString("id")) }
         refresh()
     }
 
@@ -123,9 +124,12 @@ object Link {
 
     private fun handle(e: JSONObject, blob: ByteArray?) {
         when (e.getString("e")) {
-            "online" -> { Trail.add("laptop connected"); refresh(); LinkService.instance?.sendBattery(true); offerDirect() }
-            "route_lost" -> Direct.lost("no answer over it")
-            "offline", "unpaired" -> { Trail.add(e.getString("e")); refresh() }
+            "online" -> { Trail.add("laptop connected"); refresh(); LinkService.instance?.sendBattery(true); offerDirect(); Cable.offer() }
+            "route_lost" -> if (Cable.on) Cable.lost("no answer over it") else Direct.lost("no answer over it")
+            "offline", "unpaired" -> {
+                Trail.add(e.getString("e")); Cable.end(e.getString("id")); refresh()
+                main.postDelayed({ if (!online) Direct.leave() }, 20_000)
+            }
             "paired" -> { main.post { pairing = false; pairError = null }; refresh() }
             "pair_failed" -> main.post { pairing = false; pairError = e.getString("why") }
             "transfer" -> moved(e)
@@ -142,6 +146,8 @@ object Link {
             "notif_dismiss" -> Notes.instance?.dismiss(m.getString("key"))
             "notif_reply" -> Notes.instance?.reply(m.getString("key"), m.optInt("i", -1), m.getString("text"))
             "direct" -> Direct.join(from, m.getString("ssid"), m.getString("pass"), m.getInt("port"))
+            "cable" -> Cable.begin(from, m.getString("test"))
+            "cable_off" -> Cable.end(from)
             "direct_off" -> main.post { Direct.leave() }
             "ring" -> Ringer.set(m.optBoolean("on"))
         }

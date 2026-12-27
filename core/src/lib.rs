@@ -1,6 +1,7 @@
 //! The part of Yeet that both apps share: identity, pairing, the encrypted
 //! link between two devices, and file transfer.
 
+pub mod cable;
 pub mod command;
 pub mod discovery;
 pub mod engine;

@@ -31,6 +31,11 @@ pub fn run(e: &Engine, cmd: &Value, blob: Vec<u8>) -> io::Result<Value> {
             }
             Ok(Value::Null)
         }
+        "cable" => {
+            let f = crate::cable::Folder::open(s("dir").into())?;
+            e.set_cable(&s("id"), std::sync::Arc::new(f));
+            Ok(Value::Null)
+        }
         "stop" => Ok({ e.stop_transfer(&s("id")); Value::Null }),
         "send" => {
             let mut v = Vec::new();

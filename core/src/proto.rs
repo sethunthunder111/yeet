@@ -54,6 +54,10 @@ pub enum Msg {
     Offer { id: String, tag: String, files: Vec<FileMeta> },
     /// The blob is a bitmap of the pieces the receiver already has.
     Accept { id: String, attempt: u32, streams: u32 },
+    /// A sealed pack lies in the cable folder. `key` belongs to this batch and attempt alone.
+    Pack { id: String, attempt: u32, n: u32, name: String, key: String },
+    /// Taken. There's room for another.
+    PackOk { id: String, attempt: u32 },
     Done { id: String },
     Stop { id: String, why: String },
     /// Clipboard, notifications and the rest. The engine only carries these.

@@ -375,6 +375,33 @@ def files():
     check("a hotspot that can't be joined changes nothing, the files still arrive", no and e and e["state"] == "done", no and no["body"]["why"])
     check("and the phone is still on its Wi-Fi", "10.0.2" in adb("ip -4 addr show wlan0"), adb("ip -4 addr | grep inet"))
 
+    # ---- the cable: adb stands in for Windows' own access to the phone ----
+    me = h.got(lambda e: e.get("e") == "online")["id"]; C = f"/sdcard/Android/media/{PKG}/cable"
+    check("the phone marks its cable folder", f"id-{me[:16]}" in adb(f"ls {C}"), adb(f"ls -la {C}"))
+    def plug():
+        t = "pack-" + os.urandom(8).hex(); t0 = time.time()
+        adb(f"echo -n hello > {C}/{t}"); h.tell({"k": "cable", "test": t})
+        ok = h.body("cable_ok", 12, t0) is not None; h.say(do="cable_adb", id=me, dir=C)
+        return ok
+    packs = lambda t0, put: sum(1 for e in h.seen if e.get("e") == "pack" and e["ok"] and e["put"] == put and e["at"] > t0)
+    check("the phone can read what a cable left there", plug(), adb("logcat -d -s yeet:* | tail -4"))
+    wired = W + "/wired.bin"; subprocess.run(f"head -c {120 << 20} /dev/urandom > {wired}", shell=True, check=True)
+    t0 = time.time(); h.say(do="send", files=[{"path": wired}]); e = h.end(True, 200, t0)
+    check("120 MB to the phone all by cable, same bytes", e and e["state"] == "done" and packs(t0, True) == 8 and adb(f"sha256sum {D}/wired.bin", 90).startswith(sha(wired)), f"{mbps(e)}, {packs(t0, True)} packs")
+    if mid:
+        t0 = time.time()
+        adb(f"am start -a android.intent.action.SEND -t image/jpeg --eu android.intent.extra.STREAM content://media/external/images/media/{mid[1]} --grant-read-uri-permission -n {PKG}/.ShareActivity")
+        e = h.end(False, 180, t0)
+        check("60 MB from the phone all by cable, same bytes", e and e["state"] == "done" and packs(t0, False) == 4 and sha(e["paths"][0]) == sha(big), f"{mbps(e)}, {packs(t0, False)} packs")
+    os.rename(wired, W + "/pulled.bin"); wired = W + "/pulled.bin"
+    t0 = time.time(); h.say(do="send", files=[{"path": wired}])
+    h.got(lambda e: e.get("e") == "pack" and e["put"], 30, t0); time.sleep(.5); h.say(do="cable_cut")
+    lost = h.got(lambda e: e.get("e") == "route_lost", 40, t0); h.tell({"k": "cable_off"})
+    e = h.end(True, 200, t0)
+    check("pulling the cable halfway loses nothing", lost and e and e["state"] == "done" and adb(f"sha256sum {D}/pulled.bin", 90).startswith(sha(wired)), mbps(e))
+    until(lambda: "pack-" not in adb(f"ls {C}"), 45)
+    check("no packs left on the phone", "pack-" not in adb(f"ls {C}"), adb(f"ls {C}"))
+
     # ---- after a restart of the phone ----
     adb("input keyevent 3")
     t0 = time.time(); sh("reboot"); time.sleep(8); sh("wait-for-device", t=120)
