@@ -26,13 +26,13 @@ With the phone on a USB cable and "Allow" pressed on it, files go that way first
 
 ## The direct link
 
-Files start over the shared network right away. For big ones the laptop also tries to open its own 5 GHz hotspot, next to the network it's on, and the phone joins it next to its own Wi-Fi. Only file data moves over, everything else stays put. The hotspot goes off when the files are done. If it can't be made or joined, cuts anyone's internet, or turns out slower, the files stay on or go back to the shared network. The code for that fallback is tested. The radio part has not been tried on real hardware yet.
+Files start over the shared network right away. When they'd still be busy by the time it's up, the laptop also opens its own hotspot (5 GHz where the card allows it), next to the network it's on, and the phone joins it next to its own Wi-Fi. Only file data moves over, everything else stays put. The hotspot goes off when the files are done. If it can't be made or joined, cuts anyone's internet, or turns out slower, the files stay on or go back to the shared network. The code for that fallback is tested. The radio part has not been tried on real hardware yet.
 
 ## What Android doesn't allow
 
 Only the app in front may read the clipboard. So copying on the phone reaches the laptop by itself only with "Copy here, paste on the laptop" switched on in the setup. That uses an accessibility service: Android tells it what is pressed, the text box being edited and which app is open. It uses that to notice a copy, keeps none of it and sends none of it. It is declared without the right to look around the screen. When it notices a copy, or when you switch apps, it reads the clipboard for a moment, and Android shows "Yeet pasted from your clipboard". Without it, the tile, the notification button and the app send the clipboard with one tap.
 
-Copies that an app marks as sensitive, like passwords, are never sent.
+Copies that an app marks as sensitive, like passwords and login codes, stay on the phone unless "Send private copies too" is on. On the laptop those are kept out of Windows' clipboard history and cloud clipboard.
 
 From Android 15 on, the system hides login codes from apps like this one.
 

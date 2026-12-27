@@ -517,6 +517,28 @@ fn a_very_slow_link_still_gets_there() {
     assert!(waste < 1.15, "sent {waste:.2} times the file");
 }
 
+/// So slow that one piece takes longer than the time after which a silent link counts as broken.
+#[test]
+fn a_piece_that_trickles_in_is_not_thrown_away() {
+    let l = Dev::new(Role::Desktop);
+    let c = Cable::to(l.port);
+    let p = Dev::new(Role::Phone);
+    join(&l, &p, c.port);
+    c.rate.store(60_000, SeqCst);
+    let f = dir("src").join("photo.bin");
+    fs::write(&f, noise(9, 2 << 20)).unwrap();
+    let t = Instant::now();
+    p.e().send_files(l.e().id(), vec![Source::Path(f.clone())], "files");
+    let there = l.dir.join("in/photo.bin");
+    while !there.exists() && t.elapsed() < Duration::from_secs(55) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let waste = c.moved.load(SeqCst) as f64 / (2 << 20) as f64;
+    assert!(there.exists(), "not there after {:?}, though {waste:.2} times the file went through", t.elapsed());
+    assert_eq!(hash(&there), hash(&f));
+    assert!(waste < 1.15, "sent {waste:.2} times the file");
+}
+
 /// A screenshot is on its way over bad Wi-Fi, and the person opens the app. That checks the link.
 #[test]
 fn a_screenshot_survives_a_slow_link_and_a_lost_one() {

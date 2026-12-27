@@ -586,7 +586,11 @@ impl Incoming {
                 let mut h = [0u8; 32];
                 s.read_exact(&mut h).await?;
                 let mut d = vec![0u8; len];
-                s.read_exact(&mut d).await?;
+                // Every bit counts as a sign of life. On a slow link a whole piece can take half a minute.
+                for part in d.chunks_mut(32 << 10) {
+                    s.read_exact(part).await?;
+                    self.prog.touch();
+                }
                 if tx.send((p, h, d)).await.is_err() {
                     return Ok(());
                 }
