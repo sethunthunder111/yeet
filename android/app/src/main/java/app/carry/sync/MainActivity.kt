@@ -323,7 +323,7 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
     val steps = buildList<@Composable () -> Unit> {
         if (!awake) add { Step("Stay connected with the screen off", "Without this your phone cuts the link after a while.", "Allow") { go(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, mine)) } }
         if (!copies && !skip) add {
-            Step("Copy here, paste on the laptop", "Without this you'd have to press Send clipboard every time. Tap Turn on, open Installed apps, then ${c.getString(R.string.copy_watch_name)}, and switch it on. Android warns you because it's a strong permission: ${stringName()} gets told which buttons you press and which app is open. It can't read your screen.", "Turn on", "Skip", { skip = true; Link.prefs.edit().putBoolean("skip_copy", true).apply() }) {
+            Step("Copy here, paste on the laptop", "Without this you'd have to press Send clipboard every time. Tap Turn on, open Installed apps, then ${c.getString(R.string.copy_watch_name)}, and switch it on. Android warns you because it's a strong permission: ${stringName()} gets told what you press, the text box you're in and which app is open. It only uses that to spot a copy, and keeps none of it.", "Turn on", "Skip", { skip = true; Link.prefs.edit().putBoolean("skip_copy", true).apply() }) {
                 Link.prefs.edit().putBoolean("tried", true).apply(); tried = true
                 go(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }

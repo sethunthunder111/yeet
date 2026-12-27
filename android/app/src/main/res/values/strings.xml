@@ -5,5 +5,5 @@
     <string name="send_clipboard">Send clipboard</string>
     <string name="process_text">Copy to laptop</string>
     <string name="copy_watch_name">Yeet copy sync</string>
-    <string name="copy_watch_what">Sends what you copy to your laptop, so you never open the app for it. Android tells it which buttons you press and which app is open, and that is how it notices a copy. It reads the clipboard after a copy and when you switch apps. It can\'t read your screen, and it saves nothing.</string>
+    <string name="copy_watch_what">Sends what you copy to your laptop, so you never open the app for it. Android tells it what you press, the text box you are in and which app is open, and that is how it notices a copy. It reads the clipboard after a copy and when you switch apps. It keeps none of the rest and sends it nowhere.</string>
 </resources>

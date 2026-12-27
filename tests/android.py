@@ -192,6 +192,7 @@ def sync():
     adb("setprop log.tag.yeetprobe DEBUG")
     adb(f"settings put secure enabled_accessibility_services {PKG}/{PKG}.CopyWatch; settings put secure accessibility_enabled 1"); time.sleep(2)
     adb("cmd statusbar collapse"); field(); adb("input keycombination 113 29"); adb("input text auto-copy-test"); time.sleep(.5)
+    check("typing over a selection keeps every letter", find("^auto-copy-test$"))
     p = None
     for x in ui().iter():
         if "auto-copy-test" in (x.get("text") or "") and "EditText" in (x.get("class") or ""):

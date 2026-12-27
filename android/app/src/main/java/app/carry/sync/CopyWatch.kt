@@ -15,7 +15,8 @@ import android.view.accessibility.AccessibilityEvent
  *
  * Android only lets the app in front read the clipboard. This puts up an
  * invisible one-pixel window that is in front for a moment, reads, and goes.
- * It never asks for screen contents: the service is declared without that right.
+ * It can't look around the screen: the service is declared without that right. Android does
+ * tell it what is pressed, the text box being edited and the app in front. None of that is kept or sent.
  */
 class CopyWatch : AccessibilityService() {
     companion object {
@@ -66,10 +67,15 @@ class CopyWatch : AccessibilityService() {
             }
             else -> false
         }
+        // Reading takes the focus for a blink, and a key pressed in that blink would be lost. So wait until the typing stops.
+        if (!hit && e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED && Link.main.hasCallbacks(reader)) {
+            Link.main.removeCallbacks(reader)
+            Link.main.postDelayed(reader, 900)
+        }
         if (hit) {
             Log.i("yeet", "copy noticed, event ${e.eventType}")
             Link.main.removeCallbacks(reader)
-            Link.main.postDelayed(reader, 350)
+            Link.main.postDelayed(reader, if (e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) 600 else 350)
         }
     }
 
