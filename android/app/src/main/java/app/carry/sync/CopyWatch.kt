@@ -53,7 +53,9 @@ class CopyWatch : AccessibilityService() {
             AccessibilityEvent.TYPE_VIEW_CLICKED -> said.length < 40 && words.any { said.contains(it) }
             // Android's own "copied" bubble, or a toast that says so.
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> pkg == "com.android.systemui" && said.length < 60 && said.contains("clipboard")
-            AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> e.className?.contains("Toast") == true && (said.contains("clipboard") || said.contains("copied"))
+            AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> e.className?.contains("Toast") == true &&
+                !said.contains("yeet") && ( // Android's note that we just read it.
+                said.contains("clipboard") || said.contains("copied"))
             AccessibilityEvent.TYPE_ANNOUNCEMENT -> said.contains("clipboard") || said.contains("copied")
             // Pressing Copy lets go of the selected words. So does tapping away, and then the read finds nothing new.
             AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
