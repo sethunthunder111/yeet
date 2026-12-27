@@ -210,6 +210,12 @@ def sync():
         check("copy on the phone reaches the laptop with no tap", e and "auto-copy-test" in e["body"]["text"], f"{e['at'] - t0:.1f} s after pressing Copy" if e else f"field {p} copy {c}")
         print("    log:", adb("logcat -d -s yeet:*").replace("\n", " | ")[-700:])
         time.sleep(.5); shot("6-after-copy")
+        # A copy that nothing on screen announces, caught when leaving the app.
+        adb("input text second"); adb("input keycombination 113 29"); adb("input keycombination 113 31"); time.sleep(2.5)
+        early = h.body("clip", 0, t0, kind="text", text="second") is not None
+        t1 = time.time(); adb("input keyevent 3")
+        e = h.got(lambda e: "second" in ((e.get("body") or {}).get("text") or ""), 8, t0)
+        check("a copy without any label is caught when switching apps", e, ("caught at once" if early else f"{e['at'] - t1:.1f} s after leaving the app") if e else adb("logcat -d -s yeet:*")[-400:])
     else:
         check("copy on the phone reaches the laptop with no tap", False, "no text field")
 

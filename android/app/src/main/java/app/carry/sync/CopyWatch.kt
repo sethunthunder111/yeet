@@ -65,7 +65,10 @@ class CopyWatch : AccessibilityService() {
 
     private fun look() {
         val now = SystemClock.uptimeMillis()
-        if (view != null || now - lastRead < 700) return
+        if (view != null || now - lastRead < 700) {
+            Link.main.postDelayed(reader, 700)
+            return
+        }
         lastRead = now
         val v = object : View(this) {
             override fun onWindowFocusChanged(has: Boolean) {
