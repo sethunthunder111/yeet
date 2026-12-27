@@ -282,6 +282,20 @@ def files():
     else:
         check("60 MB phone to laptop from the share sheet, same bytes", False, "media row missing: " + row[:200])
 
+    # ---- the rest of the share sheet ----
+    adb("mkdir -p /sdcard/DCIM/t; for i in 1 2 3; do head -c 300000 /dev/urandom > /sdcard/DCIM/t/many$i.jpg; done; for i in 1 2 3; do content call --uri content://media --method scan_file --arg /sdcard/DCIM/t/many$i.jpg; done"); time.sleep(3)
+    ids = re.findall(r"_id=(\d+), _display_name=many", adb("content query --uri content://media/external/images/media --projection _id:_display_name"))
+    # "am" can't build a list of files, so a tiny program run by app_process would be needed. Gallery does it for real instead.
+    print("    pictures to share together:", ids)
+    t0 = time.time(); adb(f"am start -a android.intent.action.SEND_MULTIPLE -t image/jpeg --eial x 1 --grant-read-uri-permission -n {PKG}/.ShareActivity --eua android.intent.extra.STREAM " + ",".join(f"content://media/external/images/media/{i}" for i in ids) if ids else "true")
+    e = h.end(False, 60, t0); print("    several files:", e and (e["files"], e["state"]))
+    t0 = time.time(); adb(f"am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'just\\ some\\ text' -n {PKG}/.ShareActivity")
+    check("shared text lands on the laptop's clipboard", h.body("clip", 15, t0, kind="text", text="just some text") and not h.body("url", 1, t0))
+    t0 = time.time(); adb(f"am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://example.com/a?b=1' -n {PKG}/.ShareActivity")
+    check("a shared link opens on the laptop", h.body("url", 15, t0, url="https://example.com/a?b=1"))
+    r = adb("cmd package query-activities --brief -a android.intent.action.SEND_MULTIPLE -t image/jpeg; cmd package query-activities --brief -a android.intent.action.SEND -t application/pdf")
+    check("listed in the share sheet for one and for several files", r.count(f"{PKG}/.ShareActivity") == 2)
+
     # ---- cable pulled halfway ----
     huge = W + "/huge.bin"
     subprocess.run(f"head -c {160 << 20} /dev/urandom > {huge}", shell=True, check=True)
