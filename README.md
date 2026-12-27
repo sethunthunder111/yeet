@@ -20,6 +20,10 @@ Files, clipboard and notifications between a Windows laptop and an Android phone
 - **Transfers:** files are cut into 1 MiB pieces, sent over four connections, and each piece is checked with BLAKE3 before it is written.
 - **File names from the other side** are cleaned: no paths out of the folder, no reserved Windows names, nothing overwritten.
 
+## The cable
+
+With the phone on a USB cable and "Allow" pressed on it, files go that way first. The laptop uses Windows' own access to phones, the one Explorer uses for photos, so there is no driver, no developer setting and no network involved. File data lies in the phone app's folder in `Android/media` as packs sealed with a key that only travels over the paired link, and is removed once taken. Pull the cable and the rest goes over the network.
+
 ## The direct link
 
 Files start over the shared network right away. For big ones the laptop also tries to open its own 5 GHz hotspot, next to the network it's on, and the phone joins it next to its own Wi-Fi. Only file data moves over, everything else stays put. The hotspot goes off when the files are done. If it can't be made or joined, cuts anyone's internet, or turns out slower, the files stay on or go back to the shared network. The code for that fallback is tested. The radio part has not been tried on real hardware yet.
