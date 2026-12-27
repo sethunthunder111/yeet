@@ -237,6 +237,27 @@ def sync():
 
 
 
+def core_alone():
+    """The same Rust core as a bare program inside the emulator: what is the core, what is the app?"""
+    print("    cpu:", adb("grep -m1 flags /proc/cpuinfo | tr ' ' '\\n' | grep -xE 'aes|avx|avx2|avx512f|ssse3|sse4_1|pclmulqdq' | tr '\\n' ' '"))
+    sh("push", os.path.dirname(CLI) + "/../probe/yeet-cli", "/data/local/tmp/yc"); adb("chmod 755 /data/local/tmp/yc")
+    f = W + "/probe.bin"; subprocess.run(f"head -c {200 << 20} /dev/urandom > {f}", shell=True, check=True)
+    for out in ("/data/local/tmp/o", "/sdcard/Download/o"):
+        ph = subprocess.Popen(["adb", "shell", f"/data/local/tmp/yc /data/local/tmp/d{len(out)} {out} probe phone 47700"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        t0 = time.time(); h.say(do="open_pairing"); u = h.got(lambda e: e.get("e") == "pair_code", 5, t0)["uri"]
+        ph.stdin.write(json.dumps({"do": "join_uri", "uri": u.split("&a=")[0] + "&a=10.0.2.2:47631"}) + "\n"); ph.stdin.flush()
+        on = h.got(lambda e: e.get("e") == "online", 20, t0)
+        if on:
+            t0 = time.time(); h.say(do="send", to=on["id"], files=[{"path": f}]); time.sleep(1)
+            if out.startswith("/data"):
+                print(adb("top -b -H -n 2 -d 1 -m 10 | tail -10"))
+            e = h.end(True, 90, t0); print(f"    core alone into {out}:", mbps(e), flush=True)
+            h.say(do="unpair", id=on["id"])
+        else:
+            print("    probe did not connect")
+        time.sleep(1); ph.stdin.write("quit\n"); ph.stdin.flush(); time.sleep(1); ph.kill()
+
+
 def files():
     # ---- files ----
     # What this emulator can do at all, without our app, to read the numbers below.
@@ -246,6 +267,7 @@ def files():
     c = time.time(); adb("mkdir /sdcard/Download/n; cd /sdcard/Download/n; for i in $(seq 200); do echo $i > $i.jpg; done; rm -r /sdcard/Download/n", 90); c = time.time() - c
     print(f"    bare emulator: network {a:.0f} MB/s, storage {b:.0f} MB/s, making 200 small files {c:.1f} s", flush=True)
     srv.kill()
+    core_alone()
     big = W + "/movie.bin"
     subprocess.run(f"head -c {60 << 20} /dev/urandom > {big}", shell=True, check=True)
     t0 = time.time(); h.say(do="send", files=[{"path": big}]); time.sleep(.2)
@@ -255,9 +277,9 @@ def files():
     check("60 MB laptop to phone, same bytes", e and e["state"] == "done" and adb(f"sha256sum {D}/movie.bin", 90).startswith(sha(big)), mbps(e))
 
     adb("input keyevent 3"); time.sleep(2)
-    print("    load at rest:", adb("top -b -n 1 -m 6 -o %CPU,ARGS | tail -6").replace("\n", " | "), flush=True)
+    print("    load at rest:\n" + adb("top -b -H -n 2 -d 2 -m 12 | tail -12"), flush=True)
     os.rename(big, W + "/again.bin"); t0 = time.time(); h.say(do="send", files=[{"path": W + "/again.bin"}]); time.sleep(3)
-    print("    load while receiving:", adb("top -b -n 1 -m 6 -o %CPU,ARGS | tail -6").replace("\n", " | "), flush=True)
+    print("    load while receiving:\n" + adb("top -b -H -n 2 -d 2 -m 12 | tail -12"), flush=True)
     e = h.end(True, 180, t0); os.rename(W + "/again.bin", big)
     print("    the same 60 MB with the app closed:", mbps(e), flush=True)
     small = W + "/Trip"

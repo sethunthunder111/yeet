@@ -46,6 +46,18 @@ jobs:
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 30 -o android/app/src/main/jniLibs build --release -p yeet-jni
           cargo build --release -p yeet-core --bin yeet-cli
           mkdir -p built && cp target/release/yeet-cli built/
+      - id: probe
+        uses: actions/cache@v4
+        with:
+          path: probe
+          key: probe-${{ hashFiles('core/src/**', 'core/Cargo.toml', 'Cargo.lock') }}
+      - name: The core alone, runnable inside the emulator
+        if: steps.probe.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y -qq musl-tools > /dev/null
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release -p yeet-core --bin yeet-cli --target x86_64-unknown-linux-musl
+          mkdir -p probe && cp target/x86_64-unknown-linux-musl/release/yeet-cli probe/
       - name: App
         if: steps.apk.outputs.cache-hit != 'true'
         run: |
@@ -62,6 +74,7 @@ jobs:
             unsigned.apk
             apksigner.jar
             built/yeet-cli
+            probe/yeet-cli
           retention-days: 5
       - if: success()
         env: {GH_TOKEN: '${{ github.token }}'}
