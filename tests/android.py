@@ -148,7 +148,12 @@ adb("input keyevent 3"); time.sleep(1)
 
 def sync():
     # ---- screenshots, with the app in the background ----
-    t0 = time.time(); adb("input keyevent 120")
+    q = "content query --uri content://media/external/images/media --projection _id:is_pending:relative_path --sort '_id DESC'"
+    t0 = time.time(); adb("logcat -c; input keyevent 120"); trace = []
+    while time.time() < t0 + 20 and not h.body("clip", 0, t0, kind="image", shot=True):
+        trace.append((round(time.time() - t0, 1), adb(q + " | head -1")[:90]))
+    print("   how the file showed up:", [x for i, x in enumerate(trace) if i == 0 or x[1] != trace[i - 1][1]])
+    print("   ", "\n    ".join(l[:170] for l in adb("logcat -d | grep -iE 'screenshot|ContentService|carry.sync' | head -25").splitlines()))
     e = h.body("clip", 20, t0, kind="image", shot=True)
     made = adb("date +%s.%N; ls -t /sdcard/Pictures/Screenshots/* | head -1 | xargs stat -c %y")
     check("a phone screenshot goes to the laptop by itself", e and e["blob_len"] > 1000, f"{e['at'] - t0:.1f} s after the key press, {e['blob_len'] // 1000} KB, arrived {time.strftime('%H:%M:%S', time.gmtime(e['at']))}, saved {made}" if e else "")
@@ -160,7 +165,7 @@ def sync():
 
 
     def field():
-        adb("am start -S -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact"); until(lambda: find("^First name$"), 20); time.sleep(2)
+        adb("am start -W -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact"); until(lambda: find("^First name$"), 20); time.sleep(2)
         t = ui()
         for x in t.iter():
             if "EditText" in (x.get("class") or ""):
@@ -189,10 +194,16 @@ def sync():
     p = find("auto-copy-test")
     if p:
         adb(f"input swipe {p[0]} {p[1]} {p[0]} {p[1]} 900"); time.sleep(1)
-        sel = tap("^Select all$", 3); time.sleep(1)
-        shot("5-selected"); t0 = time.time(); c = tap("^Copy$", 5)
+        tap("^Select all$", 3); time.sleep(1); c = find("^Copy$")
+        shot("5-selected")
+        # Reading the screen for this test switches every accessibility service off for a moment. Let ours come back.
+        until(lambda: "Yeet" in adb("dumpsys accessibility | grep -A3 'Bound services'"), 10); time.sleep(3)
+        print("   ", adb("dumpsys accessibility | grep -A2 -E 'Bound services|Enabled services'").replace("\n", " | ")[:400])
+        adb("logcat -c"); t0 = time.time()
+        if c:
+            adb(f"input tap {c[0]} {c[1]}")
         e = h.body("clip", 8, t0, kind="text")
-        check("copy on the phone reaches the laptop with no tap", e and "auto-copy-test" in e["body"]["text"], f"{e['at'] - t0:.1f} s after pressing Copy (counts the test tool's own delay)" if e else f"field {p} copy {c}")
+        check("copy on the phone reaches the laptop with no tap", e and "auto-copy-test" in e["body"]["text"], f"{e['at'] - t0:.1f} s after pressing Copy" if e else f"field {p} copy {c}")
         time.sleep(.5); shot("6-after-copy")
     else:
         check("copy on the phone reaches the laptop with no tap", False, "no text field")

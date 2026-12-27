@@ -23,6 +23,13 @@ jobs:
           restore-keys: |
             android-${{ hashFiles('Cargo.lock', 'android/**/*.kts') }}-
             android-
+      - id: apk
+        uses: actions/cache@v4
+        with:
+          path: |
+            unsigned.apk
+            apksigner.jar
+          key: apk-${{ hashFiles('core/src/**', 'core/Cargo.toml', 'jni/**', 'Cargo.toml', 'Cargo.lock', 'android/**') }}
       - id: core
         uses: actions/cache@v4
         with:
@@ -40,6 +47,7 @@ jobs:
           cargo build --release -p yeet-core --bin yeet-cli
           mkdir -p built && cp target/release/yeet-cli built/
       - name: App
+        if: steps.apk.outputs.cache-hit != 'true'
         run: |
           export JAVA_HOME=$JAVA_HOME_17_X64
           export YEET_BUILD=${{ github.run_number }}
