@@ -335,6 +335,8 @@ struct RecvState {
     left: u32,
     left_in: Vec<u32>,
     open: HashMap<usize, Arc<File>>,
+    /// Given up: pieces still in flight must not bring files back.
+    closed: bool,
 }
 
 pub struct Incoming {
@@ -372,6 +374,7 @@ impl Incoming {
                 left: plan.count,
                 left_in,
                 open: HashMap::new(),
+                closed: false,
             }),
             prog: Progress::new(plan.total),
             id,
@@ -404,6 +407,9 @@ impl Incoming {
         let (i, off, _) = self.plan.locate(piece).unwrap();
         let f = {
             let mut st = self.st.lock().unwrap();
+            if st.closed {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "stopped"));
+            }
             if st.have[piece as usize / 8] >> (piece % 8) & 1 == 1 {
                 return Ok(());
             }
@@ -541,12 +547,22 @@ impl Incoming {
     }
 
     pub fn clean_up(&self) {
-        self.st.lock().unwrap().open.clear();
-        // Only ever our own numbered parts in our own folder.
-        for i in 0..self.files.len() {
-            let _ = fs::remove_file(self.part(i));
+        {
+            let mut st = self.st.lock().unwrap();
+            st.closed = true;
+            st.open.clear();
         }
-        let _ = fs::remove_dir(&self.tmp);
+        // A write that had already started can hold a file for a moment longer.
+        for _ in 0..30 {
+            // Only ever our own numbered parts in our own folder.
+            for i in 0..self.files.len() {
+                let _ = fs::remove_file(self.part(i));
+            }
+            if fs::remove_dir(&self.tmp).is_ok() || !self.tmp.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
