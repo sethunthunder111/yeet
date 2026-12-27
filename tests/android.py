@@ -165,7 +165,7 @@ def sync():
 
 
     def field():
-        adb("am start -W -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact"); until(lambda: find("^First name$"), 20); time.sleep(2)
+        adb("am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact"); until(lambda: find("^First name$"), 20); time.sleep(2)
         t = ui()
         for x in t.iter():
             if "EditText" in (x.get("class") or ""):
@@ -284,11 +284,20 @@ def files():
 
     # ---- the rest of the share sheet ----
     adb("mkdir -p /sdcard/DCIM/t; for i in 1 2 3; do head -c 300000 /dev/urandom > /sdcard/DCIM/t/many$i.jpg; done; for i in 1 2 3; do content call --uri content://media --method scan_file --arg /sdcard/DCIM/t/many$i.jpg; done"); time.sleep(3)
-    ids = re.findall(r"_id=(\d+), _display_name=many", adb("content query --uri content://media/external/images/media --projection _id:_display_name"))
-    # "am" can't build a list of files, so a tiny program run by app_process would be needed. Gallery does it for real instead.
-    print("    pictures to share together:", ids)
-    t0 = time.time(); adb(f"am start -a android.intent.action.SEND_MULTIPLE -t image/jpeg --eial x 1 --grant-read-uri-permission -n {PKG}/.ShareActivity --eua android.intent.extra.STREAM " + ",".join(f"content://media/external/images/media/{i}" for i in ids) if ids else "true")
-    e = h.end(False, 60, t0); print("    several files:", e and (e["files"], e["state"]))
+    # Like a person would: pick three pictures in the Files app, press Share, press Yeet.
+    adb("am start -a android.intent.action.VIEW -d content://com.android.externalstorage.documents/document/primary%3ADCIM%2Ft -t vnd.android.document/directory")
+    p = until(lambda: find("^many1.jpg$"), 25)
+    if p:
+        adb(f"input swipe {p[0]} {p[1]} {p[0]} {p[1]} 1200"); time.sleep(1.5); tap("^many2.jpg$", 5); time.sleep(1); tap("^many3.jpg$", 5); time.sleep(1)
+        shot("9-picked"); tap("^Share", 6); time.sleep(4); y = until(lambda: find("^Yeet$"), 15)
+        if not y:
+            adb("input swipe 500 1900 500 700 300"); time.sleep(2); y = until(lambda: find("^Yeet$"), 8)
+        shot("10-share-sheet"); t0 = time.time(); tap("^Yeet$", 5)
+        e = h.end(False, 60, t0)
+        ok = e and e["state"] == "done" and e["files"] == 3 and all(adb(f"sha256sum /sdcard/DCIM/t/{os.path.basename(x)}").startswith(sha(x)) for x in e["paths"])
+        check("three pictures picked in Files go through the share menu, same bytes", ok, "" if ok else f"{y} {e}")
+    else:
+        shot("9-picked"); check("three pictures picked in Files go through the share menu, same bytes", False, "Files app didn't open")
     t0 = time.time(); adb(f"am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'just\\ some\\ text' -n {PKG}/.ShareActivity")
     check("shared text lands on the laptop's clipboard", h.body("clip", 15, t0, kind="text", text="just some text") and not h.body("url", 1, t0))
     t0 = time.time(); adb(f"am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://example.com/a?b=1' -n {PKG}/.ShareActivity")
