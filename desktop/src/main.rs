@@ -236,6 +236,7 @@ fn watch_usb(h: AppHandle, s: App) {
             }
             if !on.iter().any(|p| able.contains(p)) {
                 say(&s, format!("cable: Windows sees {}, but the phone's app hasn't said it can share files", usb::name(dev)));
+                tell("The cable is in, but Yeet on the phone isn't ready for it. Open Yeet on the phone, then plug the cable in again.");
                 continue;
             }
             match usb::Phone::open(dev) {
