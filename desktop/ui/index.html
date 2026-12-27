@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Yeet</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="court" aria-label="Your laptop and phone">
+  <div class="lines" aria-hidden="true"><i class="doubles"></i><i class="singles"></i><i class="service far"></i><i class="service near"></i><i class="centre"></i></div>
+
+  <section class="half far">
+    <h1 id="phone"></h1>
+    <p id="phone-line"></p>
+    <button id="ring" class="paint" hidden>Ring it</button>
+  </section>
+
+  <div class="net" aria-hidden="true"></div>
+  <output id="score" hidden><b id="speed"></b><span id="unit">MB/s</span><em id="what"></em></output>
+
+  <section class="half near" id="home">
+    <h2 id="drop">Drop files here</h2>
+    <div class="row"><button id="choose" class="solid">Choose files</button><button id="clip" class="paint">Send clipboard</button></div>
+  </section>
+
+  <section class="half near" id="pairing" hidden>
+    <div class="card"><svg id="qr" role="img" aria-label="Pairing code" shape-rendering="crispEdges"></svg>
+      <div><p>Open Yeet on your phone and scan this.</p><p class="or">Or type</p><strong id="digits"></strong><p id="pair-error" role="alert"></p><button id="cancel" class="text" hidden>Cancel</button></div></div>
+  </section>
+
+  <div id="shade" aria-hidden="true"></div>
+  <svg id="ball" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="19"/><path d="M5 8.500C14 13 14 27 5 31.500M35 8.500C26 13 26 27 35 31.5"/></svg>
+</main>
+
+<aside>
+  <nav><button data-tab="notes" aria-pressed="true">Notifications</button><button data-tab="files" aria-pressed="false">Files</button><button data-tab="settings" aria-pressed="false">Settings</button></nav>
+  <div class="tab" id="notes"></div>
+  <div class="tab" id="files" hidden></div>
+  <div class="tab" id="settings" hidden></div>
+  <footer id="clipline"></footer>
+</aside>
+<div id="oops" role="alert" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
