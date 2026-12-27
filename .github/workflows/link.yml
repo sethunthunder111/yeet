@@ -1,0 +1,19 @@
+name: Shared core
+on:
+  push:
+    paths: [core/**, tests/*.sh, .github/workflows/link.yml]
+permissions: {contents: read}
+jobs:
+  link:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release -p yeet-core
+      - run: cargo build --release -p yeet-core
+      - name: Laptop firewall blocks everything
+        run: for w in qr typed; do sudo bash tests/firewall.sh fw $w; done
+      - name: Speed on a link like the phone's Wi-Fi
+        run: |
+          sudo modprobe sch_netem || { sudo apt-get install -y -qq linux-modules-extra-$(uname -r) >/dev/null; sudo modprobe sch_netem; }
+          for l in 0 0.05; do sudo bash tests/wifi.sh $l; done
