@@ -1,0 +1,10 @@
+target/
+*.keystore
+*.jks
+*.apk
+*.exe
+.gradle/
+build/
+local.properties
+android/app/src/main/jniLibs/
+.idea/

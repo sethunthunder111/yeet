@@ -1,0 +1,16 @@
+//! The part of Yeet that both apps share: identity, pairing, the encrypted
+//! link between two devices, and file transfer.
+
+pub mod command;
+pub mod discovery;
+pub mod engine;
+pub mod identity;
+mod pairing;
+pub mod paths;
+pub mod proto;
+mod tls;
+pub mod transfer;
+
+pub use engine::{Config, Engine, Event};
+pub use proto::Role;
+pub use transfer::Source;

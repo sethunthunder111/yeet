@@ -1,0 +1,365 @@
+//! Two real engines talking over real sockets.
+
+use serde_json::json;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering::SeqCst},
+        mpsc, Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use yeet_core::{Config, Engine, Event, Role, Source};
+
+static PORT: AtomicU16 = AtomicU16::new(41000);
+
+struct Dev {
+    e: Option<Engine>,
+    rx: mpsc::Receiver<(Event, Vec<u8>)>,
+    dir: PathBuf,
+    role: Role,
+    port: u16,
+}
+
+fn dir(n: &str) -> PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let base = std::env::var("YEET_TEST_DIR").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+    let d = base.join(format!("yeet-test-{}-{}-{n}", std::process::id(), N.fetch_add(1, SeqCst)));
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+impl Dev {
+    fn new(role: Role) -> Self {
+        let port = PORT.fetch_add(1, SeqCst);
+        Self::at(dir(if role == Role::Phone { "phone" } else { "laptop" }), role, port)
+    }
+    fn at(d: PathBuf, role: Role, port: u16) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let cfg = Config { data_dir: d.join("data"), out_dir: d.join("in"), name: format!("{role:?}"), role, port };
+        let sink = Arc::new(move |e: Event, b: Vec<u8>| {
+            let _ = tx.lock().unwrap().send((e, b));
+        });
+        Dev { e: Some(Engine::start(cfg, sink).unwrap()), rx, dir: d, role, port }
+    }
+    fn restart(mut self) -> Self {
+        self.e.take().unwrap().shutdown();
+        Self::at(self.dir.clone(), self.role, self.port)
+    }
+    fn e(&self) -> &Engine {
+        self.e.as_ref().unwrap()
+    }
+    fn wait<T>(&self, secs: u64, what: &str, mut f: impl FnMut(&Event, &[u8]) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while let Ok((e, b)) = self.rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            if let Some(t) = f(&e, &b) {
+                return t;
+            }
+        }
+        panic!("{:?} never saw: {what}", self.role);
+    }
+    fn code(&self) -> (String, String) {
+        self.e().open_pairing();
+        self.wait(5, "code", |e, _| match e {
+            Event::PairCode { code, uri, .. } => Some((code.clone(), uri.clone())),
+            _ => None,
+        })
+    }
+    fn online(&self) {
+        self.wait(20, "online", |e, _| matches!(e, Event::Online { .. }).then_some(()))
+    }
+    fn finished(&self, secs: u64) -> (String, Option<String>, Vec<String>, u64, u64) {
+        self.wait(secs, "transfer end", |e, _| match e {
+            Event::Transfer(t) if ["done", "failed", "stopped"].contains(&t.state) => {
+                Some((t.state.to_string(), t.error.clone(), t.paths.clone(), t.total, t.ms))
+            }
+            _ => None,
+        })
+    }
+}
+
+fn aim(uri: &str, port: u16) -> String {
+    format!("{}&a=127.0.0.1:{port}", uri.split("&a=").next().unwrap())
+}
+
+/// The laptop shows a code, the phone scans it.
+fn paired_via(port: Option<u16>) -> (Dev, Dev) {
+    let (l, p) = (Dev::new(Role::Desktop), Dev::new(Role::Phone));
+    join(&l, &p, port.unwrap_or(l.port));
+    (l, p)
+}
+fn join(l: &Dev, p: &Dev, port: u16) {
+    let (_, uri) = l.code();
+    p.e().join_uri(&aim(&uri, port)).unwrap();
+    p.wait(10, "paired", |e, _| matches!(e, Event::Paired { .. }).then_some(()));
+    p.online();
+    l.online();
+}
+
+fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut v = vec![0u8; len];
+    blake3::Hasher::new().update(&seed.to_le_bytes()).finalize_xof().fill(&mut v);
+    v
+}
+fn hash(p: &Path) -> blake3::Hash {
+    let mut h = blake3::Hasher::new();
+    std::io::copy(&mut fs::File::open(p).unwrap(), &mut h).unwrap();
+    h.finalize()
+}
+fn files_under(p: &Path) -> Vec<PathBuf> {
+    let mut v = vec![];
+    for e in fs::read_dir(p).unwrap().flatten() {
+        if e.path().is_dir() { v.extend(files_under(&e.path())) } else { v.push(e.path()) }
+    }
+    v
+}
+
+/// A TCP relay whose cable can be pulled, and that can count or cut bytes.
+struct Cable {
+    port: u16,
+    up: Arc<AtomicBool>,
+    moved: Arc<AtomicU64>,
+    socks: Arc<Mutex<Vec<std::net::TcpStream>>>,
+}
+impl Cable {
+    fn to(target: u16) -> Self {
+        use std::{io::*, net::*};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = Cable { port: l.local_addr().unwrap().port(), up: Arc::new(true.into()), moved: Default::default(), socks: Default::default() };
+        let (up, moved, socks) = (c.up.clone(), c.moved.clone(), c.socks.clone());
+        std::thread::spawn(move || {
+            for a in l.incoming().flatten() {
+                if !up.load(SeqCst) {
+                    continue;
+                }
+                let Ok(b) = TcpStream::connect(("127.0.0.1", target)) else { continue };
+                socks.lock().unwrap().extend([a.try_clone().unwrap(), b.try_clone().unwrap()]);
+                for (mut r, mut w) in [(a.try_clone().unwrap(), b.try_clone().unwrap()), (b, a)] {
+                    let moved = moved.clone();
+                    std::thread::spawn(move || {
+                        let mut buf = vec![0; 65536];
+                        while let Ok(n) = r.read(&mut buf) {
+                            if n == 0 || w.write_all(&buf[..n]).is_err() {
+                                break;
+                            }
+                            moved.fetch_add(n as u64, SeqCst);
+                        }
+                        let _ = w.shutdown(Shutdown::Both);
+                    });
+                }
+            }
+        });
+        c
+    }
+    fn pull(&self) {
+        self.up.store(false, SeqCst);
+        for s in self.socks.lock().unwrap().drain(..) {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+    fn plug(&self) {
+        self.up.store(true, SeqCst);
+    }
+}
+
+#[test]
+fn messages_and_blobs_both_ways() {
+    let (l, p) = paired_via(None);
+    let img = noise(1, 3_000_000);
+    assert!(l.e().send_app(None, json!({"clip": "hello"}), vec![]));
+    assert!(p.e().send_app(None, json!({"shot": 1}), img.clone()));
+    p.wait(5, "text", |e, _| matches!(e, Event::App { body, .. } if body["clip"] == "hello").then_some(()));
+    let got = l.wait(5, "image", |e, b| matches!(e, Event::App { .. }).then(|| b.to_vec()));
+    assert!(got == img);
+}
+
+#[test]
+fn wrong_code_is_refused_and_burns_tries() {
+    let (l, p) = (Dev::new(Role::Desktop), Dev::new(Role::Phone));
+    let (code, uri) = l.code();
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    for _ in 0..5 {
+        p.e().join_uri(&aim(&uri.replace(&format!("c={code}"), &format!("c={wrong}")), l.port)).unwrap();
+        let why = p.wait(10, "refusal", |e, _| match e {
+            Event::PairFailed { why } => Some(why.clone()),
+            Event::Paired { .. } => panic!("paired with a wrong code"),
+            _ => None,
+        });
+        assert_eq!(why, "wrong code");
+    }
+    // Five misses: the old code is dead, even though it was the right one.
+    let new = l.wait(5, "new code", |e, _| if let Event::PairCode { code, .. } = e { Some(code.clone()) } else { None });
+    if new != code {
+        p.e().join_uri(&aim(&uri, l.port)).unwrap();
+        p.wait(10, "refusal", |e, _| matches!(e, Event::PairFailed { .. }).then_some(()));
+    }
+    assert!(l.e().peers().is_empty() && p.e().peers().is_empty());
+}
+
+#[test]
+fn qr_for_another_laptop_is_refused() {
+    // The code is right but the certificate isn't the one in the QR code.
+    let (l, p, x) = (Dev::new(Role::Desktop), Dev::new(Role::Phone), Dev::new(Role::Desktop));
+    let (_, uri) = l.code();
+    let swapped = uri.replace(l.e().id(), x.e().id());
+    p.e().join_uri(&aim(&swapped, l.port)).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(l.e().peers().is_empty() && p.e().peers().is_empty());
+}
+
+#[test]
+fn strangers_get_nothing() {
+    let (l, p) = paired_via(None);
+    // A stranger that believes it is paired (it knows the laptop's id) still gets no session.
+    let s = Dev::new(Role::Phone);
+    let d = s.dir.clone();
+    let port = s.port;
+    let mut s = s;
+    s.e.take().unwrap().shutdown();
+    fs::write(d.join("data/peers.json"), json!({ l.e().id(): {"name": "x", "addrs": [format!("127.0.0.1:{}", l.port)]}}).to_string()).unwrap();
+    let s = Dev::at(d, Role::Phone, port);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(s.e().peers().iter().all(|x| !x.2), "stranger got online");
+    assert!(!s.e().send_app(None, json!({"clip": "evil"}), vec![]));
+    // The real pair never noticed.
+    assert!(p.e().send_app(None, json!({"clip": "ok"}), vec![]));
+    l.wait(5, "ok", |e, _| match e {
+        Event::App { body, .. } => { assert_eq!(body["clip"], "ok"); Some(()) }
+        _ => None,
+    });
+}
+
+#[test]
+fn junk_and_floods_do_not_hurt() {
+    use std::{io::Write, net::TcpStream};
+    let (l, p) = paired_via(None);
+    let mut held = vec![];
+    for i in 0..60u64 {
+        let mut c = TcpStream::connect(("127.0.0.1", l.port)).unwrap();
+        let _ = c.write_all(&noise(i, 5000));
+        held.push(c);
+    }
+    assert!(p.e().send_app(None, json!({"clip": "still here"}), vec![]));
+    l.wait(5, "message", |e, _| matches!(e, Event::App { .. }).then_some(()));
+}
+
+#[test]
+fn reconnects_after_a_restart() {
+    let (l, p) = paired_via(None);
+    let l = l.restart();
+    l.online();
+    p.wait(20, "offline", |e, _| matches!(e, Event::Offline { .. }).then_some(()));
+    p.online();
+    assert!(l.e().send_app(None, json!({"a": 1}), vec![]));
+}
+
+#[test]
+fn unpair_cuts_both_sides() {
+    let (l, p) = paired_via(None);
+    let id = p.e().peers()[0].0.clone();
+    p.e().unpair(&id);
+    l.wait(5, "unpaired", |e, _| matches!(e, Event::Unpaired { .. }).then_some(()));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(l.e().peers().is_empty() && p.e().peers().is_empty());
+}
+
+#[test]
+fn big_file_survives_pulled_cables() {
+    let l = Dev::new(Role::Desktop);
+    let c = Cable::to(l.port);
+    let p = Dev::new(Role::Phone);
+    join(&l, &p, c.port);
+    let size = 700 * 1024 * 1024 + 12345;
+    let src = l.dir.join("movie.bin");
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&src).unwrap();
+        for i in 0..(size / (1 << 20) + 1) as u64 {
+            let n = (size - i as usize * (1 << 20)).min(1 << 20);
+            f.write_all(&noise(i, n)).unwrap();
+        }
+    }
+    let to = l.e().peers()[0].0.clone();
+    l.e().send_files(&to, vec![Source::Path(src.clone())], "files");
+    for frac in [4, 2] {
+        p.wait(60, "progress", |e, _| matches!(e, Event::Transfer(t) if t.bytes > t.total / frac).then_some(()));
+        c.pull();
+        std::thread::sleep(Duration::from_millis(500));
+        c.plug();
+    }
+    let (state, err, paths, ..) = p.finished(90);
+    assert_eq!((state.as_str(), err), ("done", None));
+    assert!(hash(Path::new(&paths[0])) == hash(&src));
+    assert_eq!(l.finished(20).0, "done");
+    // Resuming means not starting over: far less than three full copies crossed the cable.
+    let moved = c.moved.load(SeqCst);
+    assert!(moved < size as u64 * 3 / 2, "sent {moved} for {size}");
+    assert_eq!(files_under(&p.dir.join("in")).len(), 1);
+}
+
+#[test]
+fn many_small_files_and_a_folder() {
+    let (l, p) = paired_via(None);
+    let d = p.dir.join("Photos");
+    for i in 0..3000u64 {
+        let sub = d.join(format!("day {}", i % 7));
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join(format!("{i}.txt")), noise(i, (i as usize * 37) % 9000)).unwrap();
+    }
+    let to = p.e().peers()[0].0.clone();
+    // Sent twice: the second copy must not mix with the first.
+    for want in ["Photos", "Photos (2)"] {
+        p.e().send_files(&to, vec![Source::Path(d.clone())], "files");
+        let (state, err, paths, ..) = l.finished(60);
+        assert_eq!((state.as_str(), err), ("done", None));
+        assert!(paths[0].ends_with(want));
+        for f in files_under(&d) {
+            assert!(hash(&f) == hash(&Path::new(&paths[0]).join(f.strip_prefix(&d).unwrap())));
+        }
+    }
+}
+
+#[test]
+fn same_names_and_empty_files() {
+    let (l, p) = paired_via(None);
+    let (a, b) = (l.dir.join("a"), l.dir.join("b"));
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    fs::write(a.join("n.txt"), "one").unwrap();
+    fs::write(b.join("n.txt"), "").unwrap();
+    let to = l.e().peers()[0].0.clone();
+    l.e().send_files(&to, vec![Source::Path(a.join("n.txt")), Source::Path(b.join("n.txt"))], "files");
+    let (state, _, paths, ..) = p.finished(20);
+    assert_eq!(state, "done");
+    let mut got: Vec<_> = paths.iter().map(|p| fs::read_to_string(p).unwrap()).collect();
+    got.sort();
+    assert_eq!(got, ["", "one"]);
+}
+
+#[test]
+fn stopping_leaves_nothing_behind() {
+    let l = Dev::new(Role::Desktop);
+    let p = Dev::new(Role::Phone);
+    join(&l, &p, l.port);
+    let src = l.dir.join("big.bin");
+    fs::File::create(&src).unwrap().set_len(4 << 30).unwrap();
+    let to = l.e().peers()[0].0.clone();
+    let id = l.e().send_files(&to, vec![Source::Path(src)], "files");
+    p.wait(20, "progress", |e, _| matches!(e, Event::Transfer(t) if t.bytes > 0).then_some(()));
+    p.e().stop_transfer(&id);
+    assert_eq!(p.finished(10).0, "stopped");
+    assert_eq!(l.finished(10).0, "stopped");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(fs::read_dir(p.dir.join("in")).unwrap().count(), 0);
+}
+
+impl Drop for Dev {
+    fn drop(&mut self) {
+        if let Some(e) = self.e.take() {
+            e.shutdown();
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+}
