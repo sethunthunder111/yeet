@@ -174,12 +174,12 @@ def sync():
             time.sleep(.5)
         return time.time(), f"never listed, the scan said {said!r}, the folder holds {adb(f'ls -l /sdcard/{folder}')!r}"
     name = "Screenshot_20261227_210801_One_UI_Home.jpg"
-    adb(f"mkdir -p /sdcard/DCIM/Screenshots /sdcard/DCIM/Camera; screencap -p /sdcard/DCIM/Screenshots/{name}")
-    t0 = time.time()
+    # The app can be done with it before the command here is.
+    t0 = time.time(); adb(f"mkdir -p /sdcard/DCIM/Screenshots /sdcard/DCIM/Camera; screencap -p /sdcard/DCIM/Screenshots/{name}")
     at, row = listed("DCIM/Screenshots", name)
     print("    listed after", round(at - t0, 1), "s:", row)
     e = h.body("clip", 20, t0, kind="image", shot=True)
-    check("a screenshot in Samsung's folder goes too", e, f"{e['at'] - at:.1f} s after Android listed it" if e else adb("logcat -d -s yeet:* | tail -8"))
+    check("a screenshot in Samsung's folder goes too", e, f"{e['at'] - t0:.1f} s after taking it" if e else adb("logcat -d -s yeet:* | tail -8"))
     t0 = time.time(); adb(f"cp /sdcard/DCIM/Screenshots/{name} /sdcard/DCIM/Camera/20261227_1.jpg")
     at, row = listed("DCIM/Camera", "20261227_1.jpg")
     print("    listed after", round(at - t0, 1), "s:", row)
@@ -248,13 +248,15 @@ def sync():
         adb("input text second"); time.sleep(.5); adb("input keycombination 113 29"); time.sleep(.5); adb("input keycombination 113 31"); time.sleep(2.5)
         early = h.body("clip", 0, t0, kind="text", text="second") is not None
         t1 = time.time(); adb("input keyevent 3")
-        e = h.got(lambda e: "second" in ((e.get("body") or {}).get("text") or ""), 8, t0)
+        e = h.got(lambda e: "second" in ((e.get("body") or {}).get("text") or ""), 15, t0)
         check("a copy without any label is caught when switching apps", e, ("caught at once" if early else f"{e['at'] - t1:.1f} s after leaving the app") if e else adb("logcat -d -s yeet:*")[-400:])
         # An authenticator marks its codes as private. They stay here, and the phone says so, until that is switched on.
         sh("push", "copy.dex", "/data/local/tmp/copy.dex")
         def secret(code):
             t = time.time()
-            print("    private copy:", adb(f"CLASSPATH=/data/local/tmp/copy.dex app_process / Copy {code} 2>&1")[-200:])
+            print("    private copy:", said := adb(f"CLASSPATH=/data/local/tmp/copy.dex app_process / Copy {code} 2>&1"))
+            if said != "copied":
+                check("the test can make a private copy", False, said[-200:])
             # Another app comes to the front, as after copying a code.
             adb("am start -a android.settings.SETTINGS"); time.sleep(3); adb("input keyevent 3")
             return t

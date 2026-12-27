@@ -28,8 +28,18 @@ class CopyWatch : AccessibilityService() {
     private var view: View? = null
     private var lastRead = 0L
     private var selected = false
-    private val reader = Runnable { look() }
-    private val dropper = Runnable { drop() }
+    private var got = false
+    private var tries = 0
+    private val reader = Runnable { tries = 0; look() }
+    private val again = Runnable { look() }
+    private val dropper = Runnable {
+        drop()
+        // A busy phone may not hand over the focus in time. The copy would be lost without a word.
+        if (!got && tries++ < 2) {
+            Log.i("yeet", "copy not read, no focus. Once more")
+            Link.main.postDelayed(again, 500)
+        }
+    }
     private val words by lazy {
         listOf(android.R.string.copy, android.R.string.cut, android.R.string.copyUrl).map { getString(it).lowercase() }.toSet() + setOf("copy", "cut", "copied")
     }
@@ -83,14 +93,17 @@ class CopyWatch : AccessibilityService() {
     private fun look() {
         val now = SystemClock.uptimeMillis()
         if (view != null || now - lastRead < 700) {
-            Link.main.postDelayed(reader, 700)
+            Link.main.removeCallbacks(again)
+            Link.main.postDelayed(again, 700)
             return
         }
         lastRead = now
+        got = false
         val v = object : View(this) {
             override fun onWindowFocusChanged(has: Boolean) {
                 super.onWindowFocusChanged(has)
-                if (!has) return
+                if (!has || got) return
+                got = true
                 Log.i("yeet", "copy read: ${Clip.push(true)}")
                 // Not from in here: Android still uses this window after telling it about focus, and crashes if it's gone.
                 Link.main.post(dropper)
