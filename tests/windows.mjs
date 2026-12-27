@@ -75,6 +75,13 @@ check("a copy marked private by a password manager stays on the laptop", !seen.s
 tell({ k: "clip", kind: "text", text: "480 915", private: true });
 check("a private copy from the phone stays out of the clipboard history", !!(await until(() => ps("Get-Clipboard") === "480 915")) && ps("Add-Type -A System.Windows.Forms; [Windows.Forms.Clipboard]::GetDataObject().GetFormats($false) -join ','").includes("CanIncludeInClipboardHistory"));
 
+check("no talk of a cable when the phone isn't on one", !seen.some((e) => e.body?.k === "cable_why" && e.body.text));
+tell({ k: "usb", power: true, data: true, files: false, open: true });
+const cab = await until(() => seen.find((e) => e.body?.k === "cable_why" && e.body.text), 12000);
+check("a phone on a cable that isn't sharing files gets told what to do", /cable is in/.test(cab?.body.text), cab?.body.text ?? "");
+tell({ k: "usb", power: false, data: false, files: false, open: true });
+check("and that goes away when it's unplugged", !!(await until(() => seen.some((e) => e.body?.k === "cable_why" && !e.body.text), 12000)));
+
 // Notifications.
 tell({ k: "notif", key: "a", app: "WhatsApp", pkg: "com.whatsapp", title: "Amma", text: "Lunch? <b>&\"'", reply: 0 }, join(process.cwd(), "desktop/icons/32x32.png"));
 tell({ k: "notif", key: "b", app: "Messages", pkg: "com.sms", title: "Google", text: "G-482913 is your Google verification code." });

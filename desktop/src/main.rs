@@ -222,10 +222,13 @@ fn watch_usb(h: AppHandle, s: App) {
         if now_in != seen {
             trail(&s, &format!("cable: Windows shows {}", if now_in.is_empty() { "no phone".into() } else { now_in.iter().map(|d| usb::name(d)).collect::<Vec<_>>().join(", ") }));
         }
-        if now_in.is_empty() {
-            let port = s.cable.lock().unwrap().port;
-            // The phone sees a computer at the other end, so the cable is fine.
-            tell_why(&h, &s, port.filter(|p| p.0 && !on.is_empty()).map(|_| "The cable is in, but the phone is only charging. Pull down its notifications, tap the USB one and pick Transferring files."));
+        // USB sticks and cameras are listed too. Only the phone knows whether it hangs on a computer.
+        let wired = !on.is_empty() && s.cable.lock().unwrap().port.is_some_and(|p| p.0);
+        let tell = |why: &str| tell_why(&h, &s, wired.then_some(why));
+        if !wired {
+            tell_why(&h, &s, None);
+        } else if now_in.is_empty() {
+            tell("The cable is in, but the phone is only charging. Pull down its notifications, tap the USB one and pick Transferring files.");
         }
         for dev in &now_in {
             if skip.get(dev).is_some_and(|t| Instant::now() < *t) && seen.contains(dev) {
@@ -245,7 +248,7 @@ fn watch_usb(h: AppHandle, s: App) {
                     let test = yeet_core::cable::new_name();
                     if let Err(e) = yeet_core::cable::Shelf::put(&phone, &test, b"hello") {
                         say(&s, format!("cable: can't write to the phone: {e}"));
-                        tell_why(&h, &s, Some("The cable is in, but the phone won't let the laptop put files on it. Unplug it, unlock the phone, plug it in and press Allow."));
+                        tell("The cable is in, but the phone won't let the laptop put files on it. Unplug it, unlock the phone, plug it in and press Allow.");
                         skip.insert(dev.clone(), Instant::now() + Duration::from_secs(60));
                         continue;
                     }
@@ -262,15 +265,15 @@ fn watch_usb(h: AppHandle, s: App) {
                 // Nothing to see until the person presses Allow on the phone. Look again soon.
                 Ok(Err(why)) => {
                     say(&s, format!("cable: {} opened, but {}", usb::name(dev), match &why { usb::Missing::Storage => "it shows no storage. Allow hasn't been pressed on the phone, or it's set to charge only".into(), usb::Missing::Folder(f) => f.clone() }));
-                    tell_why(&h, &s, Some(match why {
+                    tell(match why {
                         usb::Missing::Storage => "The cable is in, but the phone isn't sharing its files. Unlock it and press Allow, or pull down its notifications, tap the USB one and pick Transferring files.",
                         usb::Missing::Folder(_) => "The cable is in and the phone shares its files, but Yeet's folder isn't there. Open Yeet on the phone once, then plug the cable in again.",
-                    }));
+                    });
                     skip.insert(dev.clone(), Instant::now() + Duration::from_secs(5));
                 }
                 Err(e) => {
                     say(&s, format!("cable: Windows can't open {}: {e}", usb::name(dev)));
-                    tell_why(&h, &s, Some("The cable is in, but Windows can't open the phone. Unplug it, unlock the phone and plug it in again."));
+                    tell("The cable is in, but Windows can't open the phone. Unplug it, unlock the phone and plug it in again.");
                     skip.insert(dev.clone(), Instant::now() + Duration::from_secs(20));
                 }
             }
