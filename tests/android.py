@@ -279,6 +279,13 @@ def files():
     c = time.time(); adb("mkdir /sdcard/Download/n; cd /sdcard/Download/n; for i in $(seq 200); do echo $i > $i.jpg; done; rm -r /sdcard/Download/n", 90); c = time.time() - c
     print(f"    bare emulator: network {a:.0f} MB/s, storage {b:.0f} MB/s, making 200 small files {c:.1f} s", flush=True)
     srv.kill()
+    # Zeroes are kind to an emulator. The same amount of real bytes, from the network to its storage and back, still without our app.
+    subprocess.run(f"head -c {200 << 20} /dev/urandom > {W}/raw", shell=True, check=True)
+    srv = subprocess.Popen(f"nc -l -p 5556 -q 1 < {W}/raw > /dev/null", shell=True); time.sleep(.5)
+    a = time.time(); adb("nc -w 5 10.0.2.2 5556 < /dev/null > /data/local/tmp/raw", 120); n = int(adb("stat -c %s /data/local/tmp/raw") or 0); a = n / 1e6 / (time.time() - a); srv.kill()
+    srv = subprocess.Popen(f"nc -l -p 5557 > {W}/raw2", shell=True); time.sleep(.5)
+    b = time.time(); adb("nc -q 1 10.0.2.2 5557 < /data/local/tmp/raw > /dev/null; rm /data/local/tmp/raw", 120); b = os.path.getsize(W + "/raw2") / 1e6 / (time.time() - b); srv.kill()
+    print(f"    bare emulator, real bytes: {n / 1e6:.0f} MB in to storage {a:.0f} MB/s, back out {b:.0f} MB/s", flush=True)
     core_alone()
     big = W + "/movie.bin"
     subprocess.run(f"head -c {60 << 20} /dev/urandom > {big}", shell=True, check=True)
@@ -332,7 +339,7 @@ def files():
         check("three pictures picked in Files go through the share menu, same bytes", ok, "" if ok else f"{y} {e}")
     else:
         shot("9-picked"); check("three pictures picked in Files go through the share menu, same bytes", False, "Files app didn't open")
-    t0 = time.time(); adb(f"am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'just\\ some\\ text' -n {PKG}/.ShareActivity")
+    t0 = time.time(); adb(f"am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'just some text' -n {PKG}/.ShareActivity")
     check("shared text lands on the laptop's clipboard", h.body("clip", 15, t0, kind="text", text="just some text") and not h.body("url", 1, t0))
     t0 = time.time(); adb(f"am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://example.com/a?b=1' -n {PKG}/.ShareActivity")
     check("a shared link opens on the laptop", h.body("url", 15, t0, url="https://example.com/a?b=1"))
