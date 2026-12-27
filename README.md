@@ -22,7 +22,9 @@ Files, clipboard and notifications between a Windows laptop and an Android phone
 
 ## What Android doesn't allow
 
-Only the app in front may read the clipboard. So sending a copy from the phone takes one tap (the tile, the notification button or the app), unless "Copy without a tap" is on. That uses an accessibility service, declared without the right to read the screen.
+Only the app in front may read the clipboard. So copying on the phone reaches the laptop by itself only with "Copy here, paste on the laptop" switched on in the setup. That uses an accessibility service: Android tells it what is pressed, the text box being edited and which app is open. It uses that to notice a copy, keeps none of it and sends none of it. It is declared without the right to look around the screen. When it notices a copy, or when you switch apps, it reads the clipboard for a moment, and Android shows "Yeet pasted from your clipboard". Without it, the tile, the notification button and the app send the clipboard with one tap.
+
+Copies that an app marks as sensitive, like passwords, are never sent.
 
 From Android 15 on, the system hides login codes from apps like this one.
 

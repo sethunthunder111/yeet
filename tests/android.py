@@ -189,7 +189,6 @@ def sync():
     time.sleep(3)
 
     # ---- clipboard, phone to laptop, no tap ----
-    adb("setprop log.tag.yeetprobe DEBUG")
     adb(f"settings put secure enabled_accessibility_services {PKG}/{PKG}.CopyWatch; settings put secure accessibility_enabled 1"); time.sleep(2)
     adb("cmd statusbar collapse"); field(); adb("input keycombination 113 29"); adb("input text auto-copy-test"); time.sleep(.5)
     check("typing over a selection keeps every letter", find("auto-copy-test$"))
@@ -211,7 +210,6 @@ def sync():
         e = h.body("clip", 8, t0, kind="text")
         check("copy on the phone reaches the laptop with no tap", e and "auto" in e["body"]["text"], f"{e['at'] - t0:.1f} s after pressing Copy" if e else f"field {p} copy {c}")
         print("    log:", adb("logcat -d -s yeet:*").replace("\n", " | ")[-700:])
-        print("    events:\n     ", adb("logcat -d -s yeetprobe:* | cut -c34- | grep -v CONTENT_CHANGED | head -60").replace("\n", "\n      "))
         time.sleep(.5); shot("6-after-copy")
         # A copy that nothing on screen announces, caught when leaving the app.
         adb("input text second"); adb("input keycombination 113 29"); adb("input keycombination 113 31"); time.sleep(2.5)

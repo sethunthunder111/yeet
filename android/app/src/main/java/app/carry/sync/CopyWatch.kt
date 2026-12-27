@@ -27,22 +27,17 @@ class CopyWatch : AccessibilityService() {
     private var lastRead = 0L
     private var front: String? = null
     private var selected = false
-    private val probe = Log.isLoggable("yeetprobe", Log.DEBUG)
     private val reader = Runnable { look() }
     private val dropper = Runnable { drop() }
     private val words by lazy {
         listOf(android.R.string.copy, android.R.string.cut, android.R.string.copyUrl).map { getString(it).lowercase() }.toSet() + setOf("copy", "cut", "copied")
     }
 
-    override fun onServiceConnected() {
-        instance = this
-        if (probe) serviceInfo = serviceInfo.apply { eventTypes = AccessibilityEvent.TYPES_ALL_MASK }
-    }
+    override fun onServiceConnected() { instance = this }
     override fun onDestroy() { instance = null; super.onDestroy() }
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
-        if (probe) Log.d("yeetprobe", "${AccessibilityEvent.eventTypeToString(e.eventType)} ${e.packageName} ${e.className} ${e.fromIndex}-${e.toIndex} ${e.text} ${e.contentDescription}".take(200))
         if (!Link.prefs.getBoolean("clipboard", true) || !Link.online) return
         val pkg = e.packageName?.toString() ?: return
         if (pkg == packageName) return
