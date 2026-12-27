@@ -25,24 +25,30 @@ class CopyWatch : AccessibilityService() {
     private var view: View? = null
     private var lastRead = 0L
     private var front: String? = null
+    private var selected = false
+    private val probe = Log.isLoggable("yeetprobe", Log.DEBUG)
     private val reader = Runnable { look() }
     private val dropper = Runnable { drop() }
     private val words by lazy {
         listOf(android.R.string.copy, android.R.string.cut, android.R.string.copyUrl).map { getString(it).lowercase() }.toSet() + setOf("copy", "cut", "copied")
     }
 
-    override fun onServiceConnected() { instance = this }
+    override fun onServiceConnected() {
+        instance = this
+        if (probe) serviceInfo = serviceInfo.apply { eventTypes = AccessibilityEvent.TYPES_ALL_MASK }
+    }
     override fun onDestroy() { instance = null; super.onDestroy() }
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
+        if (probe) Log.d("yeetprobe", "${AccessibilityEvent.eventTypeToString(e.eventType)} ${e.packageName} ${e.className} ${e.fromIndex}-${e.toIndex} ${e.text} ${e.contentDescription}".take(200))
         if (!Link.prefs.getBoolean("clipboard", true) || !Link.online) return
         val pkg = e.packageName?.toString() ?: return
         if (pkg == packageName) return
         val said = (e.text.joinToString(" ") + " " + (e.contentDescription ?: "")).lowercase().trim()
         // Some apps have copy buttons without a label. Leaving the app is the second chance to catch those.
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != "com.android.systemui" && !isKeyboard(pkg)) {
-            if (front != null && front != pkg) { Link.main.removeCallbacks(reader); Link.main.postDelayed(reader, 500) }
+            if (front != pkg) { Link.main.removeCallbacks(reader); Link.main.postDelayed(reader, 500) }
             front = pkg
         }
         val hit = when (e.eventType) {
@@ -51,6 +57,13 @@ class CopyWatch : AccessibilityService() {
             // Android's own "copied" bubble, or a toast that says so.
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> pkg == "com.android.systemui" && said.contains("clipboard")
             AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> e.className?.contains("Toast") == true && (said.contains("clipboard") || said.contains("copied"))
+            AccessibilityEvent.TYPE_ANNOUNCEMENT -> said.contains("clipboard") || said.contains("copied")
+            // Pressing Copy lets go of the selected words. So does tapping away, and then the read finds nothing new.
+            AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
+                val was = selected
+                selected = e.fromIndex != e.toIndex
+                was && !selected
+            }
             else -> false
         }
         if (hit) {
@@ -73,7 +86,10 @@ class CopyWatch : AccessibilityService() {
         val v = object : View(this) {
             override fun onWindowFocusChanged(has: Boolean) {
                 super.onWindowFocusChanged(has)
-                if (has) { Log.i("yeet", "copy read: ${Clip.push(true)}"); drop() }
+                if (!has) return
+                Log.i("yeet", "copy read: ${Clip.push(true)}")
+                // Not from in here: Android still uses this window after telling it about focus, and crashes if it's gone.
+                Link.main.post(dropper)
             }
         }
         val p = WindowManager.LayoutParams(

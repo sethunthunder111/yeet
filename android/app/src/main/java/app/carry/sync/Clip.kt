@@ -54,15 +54,13 @@ object Clip {
                 val png = picture(u) ?: return Sent.EMPTY
                 val h = png.contentHashCode()
                 if (auto && h == last) return Sent.SAME
-                last = h
-                return if (Link.tell(obj("k" to "clip", "kind" to "image", "manual" to !auto), png)) Sent.YES else Sent.OFFLINE
+                return if (Link.tell(obj("k" to "clip", "kind" to "image", "manual" to !auto), png)) { last = h; Sent.YES } else Sent.OFFLINE
             }
         }
         val t = item.coerceToText(Link.app)?.toString() ?: ""
         if (t.isEmpty()) return Sent.EMPTY
         if (auto && t.hashCode() == last) return Sent.SAME
-        last = t.hashCode()
-        return if (text(t, !auto)) Sent.YES else Sent.OFFLINE
+        return if (text(t, !auto)) { last = t.hashCode(); Sent.YES } else Sent.OFFLINE
     }
 
     fun text(t: String, manual: Boolean) = Link.tell(obj("k" to "clip", "kind" to "text", "text" to t, "manual" to manual))
