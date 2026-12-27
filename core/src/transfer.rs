@@ -330,6 +330,58 @@ impl Outgoing {
 
 // ---- receiving ----
 
+const MARK: &str = ".nomedia";
+
+/// Give every file its own place under `tmp`, even when names clash
+/// (or only differ in case, which is a clash on Windows and Android).
+fn stage(clean: &[Vec<String>], tmp: &Path) -> Vec<PathBuf> {
+    let mut used: HashSet<String> = [MARK.to_string()].into();
+    // Folder names keep the spelling they first arrived with.
+    let mut dirs: HashMap<String, String> = HashMap::new();
+    clean
+        .iter()
+        .map(|parts| {
+            let (name, folders) = parts.split_last().unwrap();
+            let mut at = String::new();
+            for f in folders {
+                let want = format!("{at}{f}/");
+                at = dirs
+                    .entry(want.to_lowercase())
+                    .or_insert_with(|| {
+                        // A file may already have this folder's name.
+                        let mut n = want.clone();
+                        while !used.insert(n.trim_end_matches('/').to_lowercase()) {
+                            n = format!("{}_/", n.trim_end_matches('/'));
+                        }
+                        n
+                    })
+                    .clone();
+            }
+            let (stem, ext) = match name.rfind('.') {
+                Some(i) if i > 0 => (&name[..i], &name[i..]),
+                _ => (&name[..], ""),
+            };
+            let mut full = format!("{at}{name}");
+            let mut n = 2;
+            while !used.insert(full.to_lowercase()) {
+                full = format!("{at}{stem} ({n}){ext}");
+                n += 1;
+            }
+            tmp.join(full)
+        })
+        .collect()
+}
+
+/// Delete an unfinished folder, but only one that carries our name and our mark.
+pub fn remove_ours(dir: &Path) {
+    let named = dir.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("Unfinished "));
+    let ours = named.is_some_and(|x| x.len() == 8 && x.bytes().all(|b| b.is_ascii_hexdigit()));
+    let real = dir.symlink_metadata().is_ok_and(|m| m.is_dir());
+    if ours && real && dir.join(MARK).is_file() {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
 struct RecvState {
     have: Vec<u8>,
     left: u32,
@@ -344,6 +396,8 @@ pub struct Incoming {
     pub tag: String,
     pub files: Vec<FileMeta>,
     clean: Vec<Vec<String>>,
+    /// Where each file sits inside `tmp` until the batch is complete.
+    parts: Vec<PathBuf>,
     plan: Plan,
     out: PathBuf,
     tmp: PathBuf,
@@ -366,7 +420,13 @@ impl Incoming {
         let plan = Plan::new(&files)?;
         fs::create_dir_all(out)?;
         let tmp = out.join(format!("Unfinished {}", crate::proto::hex(&crate::proto::random::<4>())));
+        let parts = stage(&clean, &tmp);
         fs::create_dir(&tmp)?;
+        // Marks the folder as ours to clean up, and keeps galleries out of it.
+        File::create(tmp.join(MARK))?;
+        for d in parts.iter().filter_map(|p| p.parent()).collect::<std::collections::BTreeSet<_>>() {
+            fs::create_dir_all(d)?;
+        }
         let left_in = (0..files.len()).map(|i| plan.pieces_of(i)).collect();
         Ok(Self {
             st: Mutex::new(RecvState {
@@ -381,6 +441,7 @@ impl Incoming {
             tag,
             files,
             clean,
+            parts,
             plan,
             out: out.into(),
             tmp,
@@ -395,9 +456,6 @@ impl Incoming {
     }
     pub fn complete(&self) -> bool {
         self.st.lock().unwrap().left == 0
-    }
-    fn part(&self, i: usize) -> PathBuf {
-        self.tmp.join(format!("{i}.part"))
     }
 
     fn store(&self, piece: u32, hash: &[u8; 32], data: &[u8]) -> io::Result<()> {
@@ -416,7 +474,7 @@ impl Incoming {
             match st.open.get(&i) {
                 Some(f) => f.clone(),
                 None => {
-                    let f = File::options().write(true).create(true).truncate(false).open(self.part(i))?;
+                    let f = File::options().write(true).create(true).truncate(false).open(&self.parts[i])?;
                     if self.plan.pieces_of(i) > 1 && f.metadata()?.len() == 0 {
                         // Reserve the space now: a full disk fails early and pieces can land in any order.
                         f.set_len(self.files[i].size)?;
@@ -498,51 +556,28 @@ impl Incoming {
     /// Everything is here: give the files their real names.
     pub fn finish(&self) -> io::Result<Vec<PathBuf>> {
         self.st.lock().unwrap().open.clear();
-        let mut tops: HashMap<String, String> = HashMap::new();
-        let mut made: HashSet<PathBuf> = HashSet::new();
-        let mut result = Vec::new();
-        for (i, parts) in self.clean.iter().enumerate() {
-            let part = self.part(i);
+        for (i, part) in self.parts.iter().enumerate() {
             if self.files[i].size == 0 {
-                File::create(&part)?;
+                File::create(part)?;
             }
-            if let Some(t) = self.files[i].mtime {
-                if let Some(t) = UNIX_EPOCH.checked_add(Duration::from_secs(t)) {
-                    if let Ok(f) = File::options().write(true).open(&part) {
-                        let _ = f.set_modified(t);
-                    }
+            if let Some(t) = self.files[i].mtime.and_then(|t| UNIX_EPOCH.checked_add(Duration::from_secs(t))) {
+                if let Ok(f) = File::options().write(true).open(part) {
+                    let _ = f.set_modified(t);
                 }
             }
-            let (dir, name) = match parts.split_first() {
-                Some((top, rest)) if !rest.is_empty() => {
-                    // One fresh folder per batch, never merged into an old one.
-                    let t = match tops.get(&top.to_lowercase()) {
-                        Some(t) => t.clone(),
-                        None => {
-                            let p = paths::free_name(&self.out, top);
-                            fs::create_dir(&p)?;
-                            let t = p.file_name().unwrap().to_string_lossy().into_owned();
-                            tops.insert(top.to_lowercase(), t.clone());
-                            result.push(p);
-                            t
-                        }
-                    };
-                    let mut d = self.out.join(t);
-                    d.extend(&rest[..rest.len() - 1]);
-                    (d, &rest[rest.len() - 1])
-                }
-                _ => (self.out.clone(), &parts[0]),
-            };
-            if made.insert(dir.clone()) {
-                fs::create_dir_all(&dir)?;
-            }
-            let to = paths::free_name(&dir, name);
-            fs::rename(&part, &to)?;
-            if parts.len() == 1 {
+        }
+        // One rename per top-level item, so a folder of thousands moves in one go.
+        let mut done = HashSet::new();
+        let mut result = Vec::new();
+        for (i, part) in self.parts.iter().enumerate() {
+            let top = part.strip_prefix(&self.tmp).unwrap().components().next().unwrap();
+            if done.insert(top.as_os_str().to_owned()) {
+                let to = paths::free_name(&self.out, &self.clean[i][0]);
+                fs::rename(self.tmp.join(top), &to)?;
                 result.push(to);
             }
         }
-        let _ = fs::remove_dir(&self.tmp);
+        remove_ours(&self.tmp);
         Ok(result)
     }
 
@@ -554,11 +589,8 @@ impl Incoming {
         }
         // A write that had already started can hold a file for a moment longer.
         for _ in 0..30 {
-            // Only ever our own numbered parts in our own folder.
-            for i in 0..self.files.len() {
-                let _ = fs::remove_file(self.part(i));
-            }
-            if fs::remove_dir(&self.tmp).is_ok() || !self.tmp.exists() {
+            let _ = fs::remove_dir_all(&self.tmp);
+            if !self.tmp.exists() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -571,6 +603,13 @@ mod tests {
     use super::*;
     fn m(size: u64) -> FileMeta {
         FileMeta { path: "x".into(), size, mtime: None }
+    }
+    #[test]
+    fn clashing_names_each_get_a_place() {
+        let c = |v: &[&str]| v.iter().map(|p| p.split('/').map(String::from).collect()).collect::<Vec<Vec<String>>>();
+        let got = stage(&c(&["a.txt", "A.TXT", "a.txt", "d/x", "D/x", "e", "e/y", ".nomedia"]), Path::new("t"));
+        let want = ["a.txt", "A (2).TXT", "a (3).txt", "d/x", "d/x (2)", "e", "e_/y", ".nomedia (2)"].map(|p| Path::new("t").join(p));
+        assert_eq!(got, want);
     }
     #[test]
     fn pieces_map_back_to_files() {

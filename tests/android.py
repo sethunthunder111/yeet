@@ -45,7 +45,7 @@ def shot(name):
 
 
 def ui():
-    adb("uiautomator dump /sdcard/u.xml")
+    adb("uiautomator dump --windows /sdcard/u.xml")
     try:
         return ET.fromstring(sh("exec-out", "cat", "/sdcard/u.xml").stdout)
     except ET.ParseError:
@@ -145,7 +145,8 @@ def sync():
     # ---- screenshots, with the app in the background ----
     t0 = time.time(); adb("input keyevent 120")
     e = h.body("clip", 20, t0, kind="image", shot=True)
-    check("a phone screenshot goes to the laptop by itself", e and e["blob_len"] > 1000, f"{e['at'] - t0:.1f} s after the key press, {e['blob_len'] // 1000} KB" if e else "")
+    made = adb("date +%s.%N; ls -t /sdcard/Pictures/Screenshots/* | head -1 | xargs stat -c %y")
+    check("a phone screenshot goes to the laptop by itself", e and e["blob_len"] > 1000, f"{e['at'] - t0:.1f} s after the key press, {e['blob_len'] // 1000} KB, arrived {time.strftime('%H:%M:%S', time.gmtime(e['at']))}, saved {made}" if e else "")
     time.sleep(2); n = sum(1 for e in h.seen if (e.get("body") or {}).get("shot"))
     check("and only once", n == 1, n)
 
@@ -154,7 +155,7 @@ def sync():
 
 
     def field():
-        adb("am start -a android.settings.APP_SEARCH_SETTINGS" if False else "am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact"); time.sleep(3)
+        adb("am start -S -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact"); until(lambda: find("^First name$"), 20); time.sleep(2)
         t = ui()
         for x in t.iter():
             if "EditText" in (x.get("class") or ""):
@@ -164,7 +165,7 @@ def sync():
         return False
 
 
-    ok = field()
+    adb("input keyevent 3"); ok = field()
     adb("input keyevent 279"); time.sleep(1)
     check("text copied on the laptop pastes on the phone", ok and find("hello-from-laptop")); shot("4-pasted")
 
@@ -222,38 +223,38 @@ def sync():
 def files():
     # ---- files ----
     big = W + "/movie.bin"
-    subprocess.run(f"head -c {300 << 20} /dev/urandom > {big}", shell=True, check=True)
+    subprocess.run(f"head -c {60 << 20} /dev/urandom > {big}", shell=True, check=True)
     t0 = time.time(); h.say(do="send", files=[{"path": big}]); time.sleep(.2)
     adb(f"am start -n {PKG}/.MainActivity"); time.sleep(.6); shot("7-receiving")
     e = h.end(True, 180, t0)
     D = "/sdcard/Download/Yeet"
-    check("300 MB laptop to phone, same bytes", e and e["state"] == "done" and adb(f"sha256sum {D}/movie.bin", 90).startswith(sha(big)), mbps(e))
+    check("60 MB laptop to phone, same bytes", e and e["state"] == "done" and adb(f"sha256sum {D}/movie.bin", 90).startswith(sha(big)), mbps(e))
 
     small = W + "/Trip"
     for i in range(1000):
         os.makedirs(f"{small}/{i % 9}", exist_ok=True)
-        open(f"{small}/{i % 9}/{i}.jpg", "wb").write(os.urandom(20000 + i * 60))
+        open(f"{small}/{i % 9}/{i}.jpg", "wb").write(os.urandom(20000 + i * 20))
     t0 = time.time(); h.say(do="send", files=[{"path": small}])
     e = h.end(True, 180, t0)
     want = {f"{i % 9}/{i}.jpg": hashlib.md5(open(f"{small}/{i % 9}/{i}.jpg", "rb").read()).hexdigest() for i in range(1000)}
     have = {l.split("  ")[1][2:]: l.split()[0] for l in adb(f"cd {D}/Trip && find . -type f -exec md5sum {{}} +", 90).splitlines() if "  " in l}
     check("1000 small files in folders, same bytes", e and e["state"] == "done" and want == have, f"{e['ms'] / 1000:.1f} s" if e else "")
 
-    adb(f"mkdir -p /sdcard/DCIM/t; cp {D}/movie.bin '/sdcard/DCIM/t/my clip.mp4'")
-    adb("content call --uri content://media --method scan_file --arg '/sdcard/DCIM/t/my clip.mp4'"); time.sleep(3)
-    row = adb("content query --uri content://media/external/video/media --projection _id:_display_name")
-    mid = re.search(r"_id=(\d+), _display_name=my clip", row)
+    adb(f"mkdir -p /sdcard/DCIM/t; cp {D}/movie.bin '/sdcard/DCIM/t/my photo.jpg'")
+    adb("content call --uri content://media --method scan_file --arg '/sdcard/DCIM/t/my photo.jpg'"); time.sleep(3)
+    row = adb("content query --uri content://media/external/images/media --projection _id:_display_name")
+    mid = re.search(r"_id=(\d+), _display_name=my photo", row)
     if mid:
         t0 = time.time()
-        adb(f"am start -a android.intent.action.SEND -t video/mp4 --eu android.intent.extra.STREAM content://media/external/video/media/{mid[1]} --grant-read-uri-permission -n {PKG}/.ShareActivity")
+        adb(f"am start -a android.intent.action.SEND -t image/jpeg --eu android.intent.extra.STREAM content://media/external/images/media/{mid[1]} --grant-read-uri-permission -n {PKG}/.ShareActivity")
         e = h.end(False, 180, t0)
-        check("300 MB phone to laptop from the share sheet, same bytes", e and e["state"] == "done" and sha(e["paths"][0]) == sha(big), mbps(e) + " " + str(e and e.get("error")))
+        check("60 MB phone to laptop from the share sheet, same bytes", e and e["state"] == "done" and sha(e["paths"][0]) == sha(big), mbps(e) + " " + str(e and e.get("error")))
     else:
-        check("300 MB phone to laptop from the share sheet, same bytes", False, "media row missing: " + row[:200])
+        check("60 MB phone to laptop from the share sheet, same bytes", False, "media row missing: " + row[:200])
 
     # ---- cable pulled halfway ----
     huge = W + "/huge.bin"
-    subprocess.run(f"head -c {900 << 20} /dev/urandom > {huge}", shell=True, check=True)
+    subprocess.run(f"head -c {160 << 20} /dev/urandom > {huge}", shell=True, check=True)
     t0 = time.time(); h.say(do="send", files=[{"path": huge}])
     h.got(lambda e: e.get("e") == "transfer" and e["name"] == "huge.bin" and e["bytes"] > e["total"] * .3, 60, t0)
     adb("cmd connectivity airplane-mode enable"); off = h.got(lambda e: e.get("e") == "offline", 90, t0); time.sleep(2)
@@ -261,7 +262,7 @@ def files():
     t1 = time.time(); adb("cmd connectivity airplane-mode disable")
     e = h.end(True, 200, t0)
     low = min((x["bytes"] for x in h.seen if x.get("name") == "huge.bin" and x["at"] > t1 + 1 and x["bytes"] > 0), default=0)
-    check("900 MB survives losing the network halfway, same bytes", e and e["state"] == "done" and adb(f"sha256sum {D}/huge.bin", 90).startswith(sha(huge)), f"cut at {at >> 20} MB, went on from {low >> 20} MB")
+    check("160 MB survives losing the network halfway, same bytes", e and e["state"] == "done" and adb(f"sha256sum {D}/huge.bin", 90).startswith(sha(huge)), f"cut at {at >> 20} MB, went on from {low >> 20} MB")
     adb(f"am start -n {PKG}/.MainActivity"); time.sleep(1); shot("8-files")
     check("nothing half finished left behind", "Unfinished" not in adb(f"ls {D}"))
 

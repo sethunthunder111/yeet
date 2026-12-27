@@ -332,25 +332,10 @@ impl Engine {
     }
 }
 
-/// Leftovers from a crash: only folders with our name that hold nothing but our numbered parts.
+/// Leftovers from a crash.
 fn sweep(out: &std::path::Path) {
     for e in std::fs::read_dir(out).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        let ours = n.strip_prefix("Unfinished ").is_some_and(|x| x.len() == 8 && x.bytes().all(|b| b.is_ascii_hexdigit()));
-        if !ours || !e.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
-        }
-        let inside: Vec<_> = std::fs::read_dir(e.path()).into_iter().flatten().flatten().map(|x| x.path()).collect();
-        let part = |p: &PathBuf| {
-            p.extension().is_some_and(|x| x == "part")
-                && p.file_stem().is_some_and(|s| s.to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
-        };
-        if inside.iter().all(part) {
-            for p in inside {
-                let _ = std::fs::remove_file(p);
-            }
-            let _ = std::fs::remove_dir(e.path());
-        }
+        transfer::remove_ours(&e.path());
     }
 }
 

@@ -33,6 +33,7 @@ class Notes : NotificationListenerService() {
         Link.work.post { runCatching { pass(n, rank) } }
     }
 
+    @Suppress("DEPRECATION")
     private fun pass(s: StatusBarNotification, rank: Ranking) {
         val n = s.notification
         if (s.packageName == packageName || s.packageName == "android" || s.packageName == "com.android.systemui") return
@@ -43,8 +44,9 @@ class Notes : NotificationListenerService() {
         var title = x.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         var text = (x.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: x.getCharSequence(Notification.EXTRA_TEXT))?.toString() ?: ""
         // Chats: just the newest message, with who said it when it's a group.
-        @Suppress("DEPRECATION")
         x.getParcelableArray(Notification.EXTRA_MESSAGES)?.lastOrNull()?.let { it as? Bundle }?.let { m ->
+            // No sender means it's our own message, like a reply just sent.
+            if (m.getCharSequence("sender") == null && m.get("sender_person") == null) return
             m.getCharSequence("text")?.let { t ->
                 val who = m.getCharSequence("sender")
                 text = if (x.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION) && who != null) "$who: $t" else t.toString()
