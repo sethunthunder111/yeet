@@ -245,13 +245,29 @@ def sync():
         print("    log:", adb("logcat -d -s yeet:*").replace("\n", " | ")[-700:])
         time.sleep(.5); shot("6-after-copy")
         # A copy that nothing on screen announces, caught when leaving the app.
-        mark = time.time(); adb("input text second"); time.sleep(.5); adb("input keycombination 113 29"); time.sleep(.5); adb("input keycombination 113 31"); time.sleep(2.5)
+        time.sleep(3); mark = time.time(); adb("input keycombination 113 29"); adb("input text second"); time.sleep(.5); adb("input keycombination 113 29"); time.sleep(.5); adb("input keycombination 113 31"); time.sleep(2.5)
         print("    texts that came over since:", [e["body"].get("text") for e in list(h.seen) if e["at"] > mark and (e.get("body") or {}).get("k") == "clip"])
         early = h.body("clip", 0, t0, kind="text", text="second") is not None
         t1 = time.time(); adb("input keyevent 3")
         e = h.got(lambda e: "second" in ((e.get("body") or {}).get("text") or ""), 15, t0)
         print("    and by the end:", [ev["body"].get("text") for ev in list(h.seen) if ev["at"] > mark and (ev.get("body") or {}).get("k") == "clip"])
         check("a copy without any label is caught when switching apps", e, ("caught at once" if early else f"{e['at'] - t1:.1f} s after leaving the app") if e else adb("logcat -d -s yeet:*")[-400:])
+        # Does noticing copies ever disturb what's typed right after one? The same steps with it on and off, taking turns.
+        field(); time.sleep(2)
+        bad = {True: [], False: []}
+        for n in range(8):
+            watch = n % 2 == 0
+            adb(f"settings put secure enabled_accessibility_services {f'{PKG}/{PKG}.CopyWatch' if watch else chr(34) * 2}"); time.sleep(2)
+            adb("input keycombination 113 29"); adb("input text one%stwo%sthree"); time.sleep(.5)
+            adb("input keycombination 113 59 21"); time.sleep(.3); adb("input keycombination 113 31") # select the last word, copy
+            time.sleep(1.5); adb("input text fourfive"); time.sleep(.5)
+            adb("input keycombination 113 29"); time.sleep(.3); adb("input keycombination 113 31"); time.sleep(2.5)
+            t = time.time(); adb("cmd statusbar click-tile app.carry.sync/.ClipTile"); g = h.body("clip", 8, t, kind="text"); time.sleep(1)
+            g = g and g["body"]["text"]
+            if g != "one two fourfive": bad[watch].append(g)
+        print(f"    typing after a copy, of 4 each: damaged with Yeet watching {bad[True]}, without {bad[False]}")
+        check("noticing copies doesn't harm typing", len(bad[True]) <= len(bad[False]), bad)
+        adb(f"settings put secure enabled_accessibility_services {PKG}/{PKG}.CopyWatch"); time.sleep(2); adb("input keyevent 3")
         # An authenticator marks its codes as private. They stay here, and the phone says so, until that is switched on.
         sh("push", "copy.dex", "/data/local/tmp/copy.dex")
         def secret(code):
