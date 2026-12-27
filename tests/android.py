@@ -191,7 +191,11 @@ def sync():
     # ---- clipboard, phone to laptop, no tap ----
     adb(f"settings put secure enabled_accessibility_services {PKG}/{PKG}.CopyWatch; settings put secure accessibility_enabled 1"); time.sleep(2)
     adb("cmd statusbar collapse"); field(); adb("input keycombination 113 29"); adb("input text auto-copy-test"); time.sleep(.5)
-    p = find("auto-copy-test")
+    p = None
+    for x in ui().iter():
+        if "auto-copy-test" in (x.get("text") or "") and "EditText" in (x.get("class") or ""):
+            a = list(map(int, re.findall(r"\d+", x.get("bounds"))))
+            p = (a[0] + 130, (a[1] + a[3]) // 2) # On the words, not on the suggestion above the keyboard.
     if p:
         adb(f"input swipe {p[0]} {p[1]} {p[0]} {p[1]} 900"); time.sleep(1)
         tap("^Select all$", 3); time.sleep(1); c = find("^Copy$")

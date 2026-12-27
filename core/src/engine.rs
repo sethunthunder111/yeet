@@ -244,7 +244,7 @@ impl Engine {
         Ok(())
     }
     fn join(&self, code: String, host: Option<DeviceId>, addrs: Vec<SocketAddr>) {
-        let until = Instant::now() + Duration::from_secs(25);
+        let until = Instant::now() + Duration::from_secs(40);
         *self.inner.joining.lock().unwrap() = Some(Joining { code, host, until });
         self.rt().spawn(join_loop(self.inner.clone(), addrs));
     }
