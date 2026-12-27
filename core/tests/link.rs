@@ -121,14 +121,15 @@ struct Cable {
     port: u16,
     up: Arc<AtomicBool>,
     moved: Arc<AtomicU64>,
+    slow: Arc<AtomicBool>,
     socks: Arc<Mutex<Vec<std::net::TcpStream>>>,
 }
 impl Cable {
     fn to(target: u16) -> Self {
         use std::{io::*, net::*};
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let c = Cable { port: l.local_addr().unwrap().port(), up: Arc::new(true.into()), moved: Default::default(), socks: Default::default() };
-        let (up, moved, socks) = (c.up.clone(), c.moved.clone(), c.socks.clone());
+        let c = Cable { port: l.local_addr().unwrap().port(), up: Arc::new(true.into()), moved: Default::default(), slow: Default::default(), socks: Default::default() };
+        let (up, moved, socks, slow) = (c.up.clone(), c.moved.clone(), c.socks.clone(), c.slow.clone());
         std::thread::spawn(move || {
             for a in l.incoming().flatten() {
                 if !up.load(SeqCst) {
@@ -137,7 +138,7 @@ impl Cable {
                 let Ok(b) = TcpStream::connect(("127.0.0.1", target)) else { continue };
                 socks.lock().unwrap().extend([a.try_clone().unwrap(), b.try_clone().unwrap()]);
                 for (mut r, mut w) in [(a.try_clone().unwrap(), b.try_clone().unwrap()), (b, a)] {
-                    let moved = moved.clone();
+                    let (moved, slow) = (moved.clone(), slow.clone());
                     std::thread::spawn(move || {
                         let mut buf = vec![0; 65536];
                         while let Ok(n) = r.read(&mut buf) {
@@ -145,6 +146,9 @@ impl Cable {
                                 break;
                             }
                             moved.fetch_add(n as u64, SeqCst);
+                            if slow.load(SeqCst) {
+                                std::thread::sleep(Duration::from_millis(1));
+                            }
                         }
                         let _ = w.shutdown(Shutdown::Both);
                     });
@@ -361,5 +365,43 @@ impl Drop for Dev {
             e.shutdown();
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+}
+
+/// File data over a second way, while messages stay on the first. Then that way dies.
+#[test]
+fn a_faster_way_is_used_and_losing_it_is_fine() {
+    for (from_phone, start_dead) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (l, p) = paired_via(None);
+        let c = Cable::to(l.port);
+        c.slow.store(true, SeqCst); // Or it's over before it can be pulled.
+        if start_dead {
+            c.pull();
+        }
+        // The phone dials the laptop's hotspot, the laptop waits for it. As the apps do.
+        l.e().set_fast(p.e().id(), None);
+        p.e().set_fast(l.e().id(), Some(([127, 0, 0, 1], c.port).into()));
+        let f = dir("src").join("film.bin");
+        fs::write(&f, noise(5, 300 << 20)).unwrap();
+        let (a, b) = if from_phone { (&p, &l) } else { (&l, &p) };
+        a.e().send_files(b.e().id(), vec![Source::Path(f.clone())], "files");
+        if !start_dead {
+            b.wait(20, "a third", |e, _| matches!(e, Event::Transfer(t) if t.bytes > t.total / 3).then_some(()));
+            assert!(c.moved.load(SeqCst) > 90 << 20, "files took the normal way");
+            c.pull();
+        }
+        // What the phone app does when it hears the way is gone.
+        p.wait(30, "route lost", |e, _| matches!(e, Event::RouteLost { .. }).then_some(()));
+        l.e().clear_fast(p.e().id());
+        let got = if from_phone { l.finished(60) } else {
+            let end = Instant::now() + Duration::from_secs(60);
+            loop {
+                let there = p.dir.join("in/film.bin");
+                if there.exists() || Instant::now() > end { break ("done".into(), None, vec![there.to_string_lossy().into_owned()], 0, 0) }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        assert_eq!(got.0, "done", "{:?}", got.1);
+        assert_eq!(hash(Path::new(&got.2[0])), hash(&f));
     }
 }

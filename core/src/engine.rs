@@ -46,6 +46,8 @@ pub enum Event {
     PairCode { code: String, uri: String, seconds: u64 },
     PairClosed,
     Unpaired { id: String },
+    /// The faster way for files stopped working. They go over the normal link again.
+    RouteLost { id: String },
     /// Clipboard, notifications and so on. Comes with an optional blob.
     App { id: String, body: serde_json::Value },
     Transfer(TransferInfo),
@@ -128,6 +130,9 @@ struct Inner {
     received: Mutex<VecDeque<OutKey>>,
     kick: Notify,
     counter: AtomicU64,
+    /// A faster way for file data only. An address: we dial it. None: the other side dials us.
+    fast: Mutex<HashMap<DeviceId, Option<SocketAddr>>>,
+    routes: AtomicU64,
 }
 
 pub struct Engine {
@@ -188,6 +193,8 @@ impl Engine {
             received: Default::default(),
             kick: Notify::new(),
             counter: AtomicU64::new(1),
+            fast: Default::default(),
+            routes: AtomicU64::new(0),
         });
         rt.spawn(accept_loop(inner.clone(), listener));
         let udp = udp.map(Arc::new);
@@ -318,6 +325,17 @@ impl Engine {
         }
     }
 
+    /// Send file data another way from now on, also what is under way. The session stays where it is.
+    pub fn set_fast(&self, peer: &str, dial: Option<SocketAddr>) {
+        self.inner.fast.lock().unwrap().insert(peer.into(), dial);
+        self.inner.rerouted(peer);
+    }
+    pub fn clear_fast(&self, peer: &str) {
+        if self.inner.fast.lock().unwrap().remove(peer).is_some() {
+            self.inner.rerouted(peer);
+        }
+    }
+
     pub fn stop_transfer(&self, id: &str) {
         self.inner.stop(id, "stopped");
     }
@@ -389,6 +407,28 @@ impl Inner {
 
     fn pairing_open(&self) -> bool {
         self.pairing.lock().unwrap().as_ref().is_some_and(|p| Instant::now() < p.until)
+    }
+
+    fn rerouted(&self, peer: &str) {
+        self.routes.fetch_add(1, Relaxed);
+        for (k, i) in self.incoming.lock().unwrap().iter() {
+            if k.0 == peer {
+                i.prog.wake.notify_one();
+            }
+        }
+    }
+    fn lose_fast(&self, peer: &str) {
+        if self.fast.lock().unwrap().remove(peer).is_some() {
+            self.rerouted(peer);
+            self.emit(Event::RouteLost { id: peer.into() });
+        }
+    }
+    /// Where this side should open file connections to, if it is the one to open them.
+    fn dials(&self, peer: &str, s: &Session) -> Option<SocketAddr> {
+        match self.fast.lock().unwrap().get(peer) {
+            Some(a) => *a,
+            None => s.dialed.then_some(s.addr),
+        }
     }
 
     fn session(&self, id: &str) -> Option<Arc<Session>> {
@@ -583,6 +623,7 @@ async fn send_worker(i: Arc<Inner>, peer: DeviceId) {
 async fn receive_worker(i: Arc<Inner>, peer: DeviceId, inc: Arc<Incoming>) {
     let key = (peer.clone(), inc.id.clone());
     let mut asked_on = 0;
+    let mut asked_way = 0;
     let mut lost_since: Option<Instant> = None;
     let mut speed = Speed::new();
     let mut stuck = 0;
@@ -621,8 +662,16 @@ async fn receive_worker(i: Arc<Inner>, peer: DeviceId, inc: Arc<Incoming>) {
                 lost_since = None;
                 // Ask for what is missing on a new link, or when the current streams dried up.
                 let quiet = inc.prog.idle();
-                let dry = inc.live.load(Relaxed) == 0 && quiet > Duration::from_millis(1500);
-                if asked_on != s.n || dry || quiet > Duration::from_secs(15) {
+                let way = i.routes.load(Relaxed);
+                let fast = i.fast.lock().unwrap().contains_key(&peer);
+                let slow = Duration::from_secs(if fast { 6 } else { 15 });
+                let dry = inc.live.load(Relaxed) == 0 && quiet > Duration::from_millis(if fast { 4500 } else { 1500 });
+                if asked_on != s.n || asked_way != way || dry || quiet > slow {
+                    if asked_on == s.n && asked_way == way && fast && inc.attempt.load(Relaxed) > 0 {
+                        // It had its chance. The normal link still works.
+                        i.lose_fast(&peer);
+                    }
+                    let way = i.routes.load(Relaxed);
                     if asked_on == s.n {
                         let now = inc.prog.bytes.load(Relaxed);
                         stuck = if now == last { stuck + 1 } else { 0 };
@@ -639,8 +688,9 @@ async fn receive_worker(i: Arc<Inner>, peer: DeviceId, inc: Arc<Incoming>) {
                     *inc.prog.touched.lock().unwrap() = Instant::now();
                     if s.tx.send(f).await.is_ok() {
                         asked_on = s.n;
-                        if s.dialed {
-                            open_streams(&i, &peer, &s, &inc.id, attempt, streams);
+                        asked_way = way;
+                        if let Some(a) = i.dials(&peer, &s) {
+                            open_streams(&i, &peer, a, &inc.id, attempt, streams);
                         }
                     }
                 }
@@ -666,12 +716,20 @@ async fn receive_worker(i: Arc<Inner>, peer: DeviceId, inc: Arc<Incoming>) {
 
 /// The side that dialed the session also dials the extra file connections.
 /// That way only one direction ever has to get through a firewall.
-fn open_streams(i: &Arc<Inner>, peer: &str, s: &Session, transfer: &str, attempt: u32, n: u32) {
+fn open_streams(i: &Arc<Inner>, peer: &str, addr: SocketAddr, transfer: &str, attempt: u32, n: u32) {
     for _ in 0..n.min(8) {
-        let (i, peer, addr, transfer) = (i.clone(), peer.to_string(), s.addr, transfer.to_string());
+        let (i, peer, transfer) = (i.clone(), peer.to_string(), transfer.to_string());
         tokio::spawn(async move {
             let r = async {
-                let mut st = i.dial(addr, Some(&peer)).await?.0;
+                let mut st = match i.dial(addr, Some(&peer)).await {
+                    Ok(x) => x.0,
+                    Err(e) => {
+                        if i.fast.lock().unwrap().get(&peer) == Some(&Some(addr)) {
+                            i.lose_fast(&peer);
+                        }
+                        return Err(e);
+                    }
+                };
                 proto::write(&mut st, &Msg::Data { transfer: transfer.clone(), attempt }.into()).await?;
                 run_stream(&i, &peer, st, &transfer, attempt).await
             };
@@ -855,8 +913,8 @@ impl Inner {
                 match o {
                     Some(o) => {
                         o.accepted(attempt, &f.blob);
-                        if s.dialed {
-                            open_streams(self, id, s, &tid, attempt, streams);
+                        if let Some(a) = self.dials(id, s) {
+                            open_streams(self, id, a, &tid, attempt, streams);
                         }
                     }
                     None => {

@@ -123,20 +123,26 @@ object Link {
 
     private fun handle(e: JSONObject, blob: ByteArray?) {
         when (e.getString("e")) {
-            "online" -> { refresh(); LinkService.instance?.sendBattery(true) }
-            "offline", "unpaired" -> refresh()
+            "online" -> { Trail.add("laptop connected"); refresh(); LinkService.instance?.sendBattery(true); offerDirect() }
+            "route_lost" -> Direct.lost("no answer over it")
+            "offline", "unpaired" -> { Trail.add(e.getString("e")); refresh() }
             "paired" -> { main.post { pairing = false; pairError = null }; refresh() }
             "pair_failed" -> main.post { pairing = false; pairError = e.getString("why") }
             "transfer" -> moved(e)
-            "app" -> message(e.getJSONObject("body"), blob)
+            "app" -> message(e.getString("id"), e.getJSONObject("body"), blob)
         }
     }
 
-    private fun message(m: JSONObject, blob: ByteArray?) {
+    /** Tell the laptop whether a hotspot of its own would be any use. */
+    fun offerDirect() { tell(obj("k" to "can_direct", "on" to (Direct.allowed && prefs.getBoolean("direct", true)))) }
+
+    private fun message(from: String, m: JSONObject, blob: ByteArray?) {
         when (m.optString("k")) {
             "clip" -> if (prefs.getBoolean("clipboard", true)) Clip.put(m, blob)
             "notif_dismiss" -> Notes.instance?.dismiss(m.getString("key"))
             "notif_reply" -> Notes.instance?.reply(m.getString("key"), m.optInt("i", -1), m.getString("text"))
+            "direct" -> Direct.join(from, m.getString("ssid"), m.getString("pass"), m.getInt("port"))
+            "direct_off" -> main.post { Direct.leave() }
             "ring" -> Ringer.set(m.optBoolean("on"))
         }
     }
@@ -154,6 +160,7 @@ object Link {
             while (moves.size > 30) moves.removeAt(moves.size - 1)
             LinkService.instance?.moving(moves.any { it.state == "moving" })
         }
+        if (!t.live && t.total > 5_000_000) Trail.add("${if (t.sending) "sent" else "got"} ${t.total / 1_000_000} MB, ${t.state}, ${t.total / t.ms.coerceAtLeast(1) / 1000} MB/s")
         if (t.state == "done" && !t.sending) LinkService.instance?.arrived(t)
     }
 

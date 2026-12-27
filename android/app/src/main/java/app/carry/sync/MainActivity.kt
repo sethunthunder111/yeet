@@ -301,7 +301,7 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
     val c = LocalContext.current
     val k = LocalLook.current
     var tick by remember { mutableIntStateOf(0) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++; LinkService.start(c) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++; LinkService.start(c); Link.work.post { Link.offerDirect() } }
     val go = { i: Intent -> runCatching { c.startActivity(i) }.onFailure { Link.say("Couldn't open that settings page") }; Unit }
     val mine = Uri.parse("package:${c.packageName}")
     val self = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, mine)
@@ -311,6 +311,7 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
     val shots = remember(back, tick) { Shots.allowed(c) }
     val copies = remember(back, tick) { watching(c) }
     var tried by remember { mutableStateOf(Link.prefs.getBoolean("tried", false)) }
+    var noDirect by remember { mutableStateOf(Link.prefs.getBoolean("skip_direct", false)) }
     var skip by remember { mutableStateOf(Link.prefs.getBoolean("skip_copy", false)) }
 
     LaunchedEffect(Unit) {
@@ -335,6 +336,9 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
                 go(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(c, Notes::class.java).flattenToString()))
             }
         }
+        if (!Direct.allowed && !noDirect) add {
+            Step("Faster big files, on trial", "Lets the laptop open its own 5 GHz hotspot while big files move, and this phone join it next to your Wi-Fi. Not proven on every phone. If it fails, files stay on the Wi-Fi.", "Allow", "Skip", { noDirect = true; Link.prefs.edit().putBoolean("skip_direct", true).apply() }) { ask.launch(arrayOf(Direct.permission)) }
+        }
         if (tried && (!notes || (!copies && !skip))) add {
             Step("Greyed out or \"restricted setting\"?", "Android does that to apps from outside the Play Store. Try the switch once, then open app info, tap the three dots at the top, and pick Allow restricted settings. Now the switch works.", "App info") { go(self) }
         }
@@ -347,8 +351,14 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
             T("All set. Share anything to ${stringName()} from any app, or send files above.", Modifier.padding(22.dp, 18.dp), k.soft)
         }
         item { Toggle("Sync the clipboard", "clipboard") }
+        if (Direct.allowed) item { Toggle("Try a direct 5 GHz link for big files", "direct") }
         if (shots) item { Toggle("Send screenshots to the laptop's clipboard", "shots") }
         if (!copies && skip) item { Box(Modifier.padding(horizontal = 22.dp)) { Act("Set up copy to laptop") { skip = false; Link.prefs.edit().putBoolean("skip_copy", false).apply() } } }
+        item {
+            Box(Modifier.padding(horizontal = 22.dp)) {
+                Act("Share the connection log") { go(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, Trail.text()), null)) }
+            }
+        }
         item {
             var sure by remember { mutableStateOf(false) }
             Box(Modifier.padding(horizontal = 22.dp)) {
@@ -396,7 +406,7 @@ private fun MoveRow(t: Move) {
 private fun Toggle(s: String, key: String) {
     val k = LocalLook.current
     var on by remember { mutableStateOf(Link.prefs.getBoolean(key, true)) }
-    val set = { v: Boolean -> on = v; Link.prefs.edit().putBoolean(key, v).apply() }
+    val set = { v: Boolean -> on = v; Link.prefs.edit().putBoolean(key, v).apply(); if (key == "direct") Link.work.post { Link.offerDirect() } }
     Row(Modifier.clickable(role = Role.Switch) { set(!on) }.padding(22.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
         T(s, Modifier.weight(1f))
         Switch(on, null, Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp), colors = SwitchDefaults.colors(checkedTrackColor = k.court, checkedThumbColor = k.paint))

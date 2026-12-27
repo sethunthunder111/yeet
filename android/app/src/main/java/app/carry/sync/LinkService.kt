@@ -86,6 +86,7 @@ class LinkService : Service() {
 
     override fun onDestroy() {
         instance = null
+        Direct.leave()
         shots.end()
         unregisterReceiver(charge)
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(net)

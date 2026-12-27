@@ -200,11 +200,13 @@ def sync():
             p = (a[0] + 130, (a[1] + a[3]) // 2) # On the words, not on the suggestion above the keyboard.
     if p:
         adb(f"input swipe {p[0]} {p[1]} {p[0]} {p[1]} 900"); time.sleep(1)
-        tap("^Select all$", 3); time.sleep(1); c = find("^Copy$")
+        c = find("^Copy$")
         shot("5-selected")
         # Reading the screen for this test switches every accessibility service off for a moment. Let ours come back.
         until(lambda: "Yeet" in adb("dumpsys accessibility | grep -A3 'Bound services'"), 10); time.sleep(3)
         print("   ", adb("dumpsys accessibility | grep -A2 -E 'Bound services|Enabled services'").replace("\n", " | ")[:400])
+        # Select again, now that our service is back to see it. The menu comes up in the same place.
+        adb(f"input tap {p[0] + 260} {p[1]}"); time.sleep(1.5); adb(f"input swipe {p[0]} {p[1]} {p[0]} {p[1]} 900"); time.sleep(1.5)
         adb("logcat -c"); t0 = time.time()
         if c:
             adb(f"input tap {c[0]} {c[1]}")
@@ -362,6 +364,14 @@ def files():
     check("160 MB survives losing the network halfway, same bytes", e and e["state"] == "done" and adb(f"sha256sum {D}/huge.bin", 90).startswith(sha(huge)), f"cut at {at >> 20} MB, went on from {low >> 20} MB")
     adb(f"am start -n {PKG}/.MainActivity"); time.sleep(1); shot("8-files")
     check("nothing half finished left behind", "Unfinished" not in adb(f"ls {D}"))
+
+    # ---- the laptop offers a hotspot that isn't there: the files must not care ----
+    adb(f"pm grant {PKG} android.permission.NEARBY_WIFI_DEVICES; am start -n {PKG}/.MainActivity"); time.sleep(1)
+    t0 = time.time(); h.say(do="send", files=[{"path": huge}]); time.sleep(3)
+    h.tell({"k": "direct", "ssid": "DIRECT-yt-Yeet-none", "pass": "0123456789abcdef", "port": 47631})
+    no = h.body("direct_no", 45, t0); e = h.end(True, 200, t0)
+    check("a hotspot that can't be joined changes nothing, the files still arrive", no and e and e["state"] == "done", no and no["body"]["why"])
+    check("and the phone is still on its Wi-Fi", "10.0.2" in adb("ip -4 addr show wlan0"), adb("ip -4 addr | grep inet"))
 
     # ---- after a restart of the phone ----
     adb("input keyevent 3")

@@ -2,16 +2,18 @@
 
 mod clip;
 mod codes;
+mod hotspot;
 mod toast;
 
 use clip::{Clip, Clipboard};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 use tauri::{
     menu::{Menu, MenuItem},
@@ -30,11 +32,12 @@ struct Settings {
     clipboard: bool,
     popups: bool,
     startup: bool,
+    direct: bool,
     muted: Vec<String>,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { folder: PathBuf::new(), clipboard: true, popups: true, startup: true, muted: vec![] }
+        Self { folder: PathBuf::new(), clipboard: true, popups: true, startup: true, direct: true, muted: vec![] }
     }
 }
 
@@ -62,6 +65,19 @@ struct Live {
     pair_error: Option<String>,
     clip: Option<Value>,
     ringing: bool,
+    /// How file data travels right now, if not over the shared network.
+    route: Option<String>,
+}
+
+#[derive(Default)]
+struct Direct {
+    spot: Option<hotspot::Spot>,
+    /// Phones that said they can join.
+    able: HashSet<String>,
+    busy: bool,
+    joined: bool,
+    gone: Option<String>,
+    rest: Option<Instant>,
 }
 
 struct Shared {
@@ -71,6 +87,8 @@ struct Shared {
     set_path: PathBuf,
     icon_dir: PathBuf,
     live: Mutex<Live>,
+    direct: Mutex<Direct>,
+    log: PathBuf,
 }
 type App = Arc<Shared>;
 
@@ -118,7 +136,7 @@ impl Shared {
             .collect();
         json!({
             "peers": peers, "notes": l.notes, "icons": l.icons, "transfers": l.transfers, "code": l.code,
-            "pair_error": l.pair_error, "clip": l.clip, "ringing": l.ringing, "settings": self.settings(),
+            "pair_error": l.pair_error, "clip": l.clip, "ringing": l.ringing, "route": l.route, "settings": self.settings(),
         })
     }
     fn push_clip(&self, c: Clip) -> bool {
@@ -131,6 +149,96 @@ impl Shared {
         let short: String = text.trim().chars().take(80).collect();
         self.live.lock().unwrap().clip = Some(json!({"out": out, "kind": kind, "text": short, "when": now()}));
     }
+}
+
+/// What the connection did, for when something needs looking into. Never what was in a message, a copy or a file.
+fn trail(s: &App, line: &str) {
+    use std::io::Write;
+    if fs::metadata(&s.log).is_ok_and(|m| m.len() > 200_000) {
+        let _ = fs::remove_file(&s.log);
+    }
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&s.log) {
+        let _ = writeln!(f, "{} {line}", now() / 1000);
+    }
+}
+
+/// Batches with more than this left are worth a hotspot of their own. Smaller ones are done before it's up.
+const WORTH_IT: u64 = 100_000_000;
+
+/// Bring up the laptop's hotspot next to a running transfer, watch it, take it down. The files keep
+/// moving over the shared network meanwhile, and go back to it if anything here fails.
+fn go_direct(h: &AppHandle, s: &App, peer: String) {
+    {
+        let mut d = s.direct.lock().unwrap();
+        if d.busy || !d.able.contains(&peer) || d.rest.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        d.busy = true;
+        d.joined = false;
+        d.gone = None;
+    }
+    let (h, s) = (h.clone(), s.clone());
+    std::thread::spawn(move || {
+        let best = |s: &App| s.live.lock().unwrap().transfers.iter().filter(|t| t.state == "moving").map(|t| t.rate).max().unwrap_or(0);
+        let why = (|| -> Result<(), String> {
+            let net = hotspot::online();
+            let spot = hotspot::start()?;
+            let (ssid, pass) = (spot.ssid.clone(), spot.pass.clone());
+            s.direct.lock().unwrap().spot = Some(spot);
+            trail(&s, "hotspot up on 5 GHz");
+            s.e().send_app(Some(&peer), json!({"k": "direct", "ssid": ssid, "pass": pass, "port": s.e().port()}), vec![]);
+            let begun = Instant::now();
+            let (mut quiet, mut cut, mut before, mut on) = (0, 0, 0, None::<Instant>);
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                {
+                    let mut d = s.direct.lock().unwrap();
+                    if let Some(w) = d.gone.take() {
+                        return Err(w);
+                    }
+                    if d.joined && on.is_none() {
+                        on = Some(Instant::now());
+                        before = best(&s);
+                        trail(&s, &format!("phone joined, was at {} MB/s", before / 1_000_000));
+                    }
+                }
+                cut = if net && !hotspot::online() { cut + 1 } else { 0 };
+                if cut >= 4 {
+                    return Err("it cut the laptop's internet".into());
+                }
+                if on.is_none() && begun.elapsed() > Duration::from_secs(40) {
+                    return Err("the phone didn't join in time".into());
+                }
+                if on.is_some_and(|t| t.elapsed().as_secs() == 8) {
+                    let r = best(&s);
+                    trail(&s, &format!("over the hotspot: {} MB/s", r / 1_000_000));
+                    if r > 0 && r < before / 10 * 8 {
+                        return Err("the normal Wi-Fi was faster".into());
+                    }
+                }
+                let moving = s.live.lock().unwrap().transfers.iter().any(|t| ["moving", "waiting"].contains(&t.state));
+                quiet = if moving { 0 } else { quiet + 1 };
+                if quiet >= 8 {
+                    return Ok(());
+                }
+            }
+        })();
+        s.e().clear_fast(&peer);
+        s.e().send_app(Some(&peer), json!({"k": "direct_off"}), vec![]);
+        let spot = s.direct.lock().unwrap().spot.take();
+        if let Some(x) = spot {
+            hotspot::stop(&x);
+        }
+        s.live.lock().unwrap().route = None;
+        trail(&s, &match &why { Ok(()) => "hotspot off, files are done".into(), Err(e) => format!("no hotspot: {e}") });
+        let mut d = s.direct.lock().unwrap();
+        d.busy = false;
+        d.joined = false;
+        // Don't keep trying what just failed.
+        d.rest = why.is_err().then(|| Instant::now() + Duration::from_secs(600));
+        drop(d);
+        refresh(&h);
+    });
 }
 
 fn refresh(h: &AppHandle) {
@@ -161,6 +269,13 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
                 l.transfers.truncate(40);
             }
             let _ = h.emit("transfer", &t);
+            if t.state == "moving" && t.total.saturating_sub(t.bytes) > WORTH_IT && s.settings().direct {
+                go_direct(h, &s, t.peer.clone());
+            }
+            if ended && t.total > 5_000_000 {
+                let how = s.live.lock().unwrap().route.clone().unwrap_or("shared network".into());
+                trail(&s, &format!("{} {} MB, {}, {} MB/s, {how}", if t.sending { "sent" } else { "got" }, t.total / 1_000_000, t.state, t.total / t.ms.max(1) / 1000));
+            }
             if ended {
                 refresh(h);
                 let hidden = h.get_webview_window("main").is_none_or(|w| !w.is_focused().unwrap_or(false));
@@ -191,12 +306,16 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
             let mut l = s.live.lock().unwrap();
             l.battery.remove(&id);
             l.ringing = false;
+            drop(l);
+            s.direct.lock().unwrap().able.remove(&id);
+            trail(&s, "phone disconnected");
         }
         Event::Unpaired { id } => {
             let mut l = s.live.lock().unwrap();
             l.notes.retain(|n| n.peer != id);
         }
-        Event::Online { .. } => {}
+        Event::Online { .. } => trail(&s, "phone connected"),
+        Event::RouteLost { id: _ } => s.direct.lock().unwrap().gone = Some("the phone lost the hotspot".into()),
         Event::App { id, body } => on_message(h, &s, id, body, blob),
     }
     refresh(h);
@@ -275,6 +394,25 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
         "battery" => {
             let b = (m["pct"].as_u64().unwrap_or(0).min(100), m["charging"] == true);
             s.live.lock().unwrap().battery.insert(id, b);
+        }
+        "can_direct" => {
+            let mut d = s.direct.lock().unwrap();
+            if m["on"] == true { d.able.insert(id) } else { d.able.remove(&id) };
+        }
+        "direct_ok" => {
+            let mut d = s.direct.lock().unwrap();
+            if d.busy && d.spot.is_some() {
+                d.joined = true;
+                drop(d);
+                s.e().set_fast(&id, None);
+                s.live.lock().unwrap().route = Some("5 GHz hotspot".into());
+            }
+        }
+        "direct_no" => {
+            let mut d = s.direct.lock().unwrap();
+            if d.busy {
+                d.gone = Some(format!("phone: {}", str("why").chars().filter(|c| !c.is_control()).take(120).collect::<String>()));
+            }
         }
         "ringing" => s.live.lock().unwrap().ringing = m["on"] == true,
         "reply_failed" => {
@@ -477,6 +615,11 @@ fn ring(s: State<App>, on: bool) -> Result<(), String> {
     s.e().send_app(None, json!({"k": "ring", "on": on}), vec![]).then_some(()).ok_or("Your phone isn't connected".into())
 }
 #[tauri::command]
+fn show_log(s: State<App>) {
+    trail(s.inner(), "log opened");
+    reveal(&s.log);
+}
+#[tauri::command]
 fn unpair(s: State<App>, id: String) {
     s.e().unpair(&id);
 }
@@ -487,6 +630,7 @@ fn set(h: AppHandle, s: State<App>, key: String, value: Value) {
         "clipboard" => x.clipboard = on,
         "popups" => x.popups = on,
         "startup" => x.startup = on,
+        "direct" => x.direct = on,
         "unmute" => x.muted.retain(|m| Some(m.as_str()) != value.as_str()),
         _ => {}
     });
@@ -510,7 +654,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            state, pair, choose, choose_folder, send_clipboard, transfer, note, ring, unpair, set
+            state, pair, choose, choose_folder, send_clipboard, transfer, note, ring, unpair, set, show_log
         ])
         .setup(|a| {
             let h = a.handle().clone();
@@ -537,6 +681,8 @@ fn main() {
                 set_path,
                 icon_dir,
                 live: Default::default(),
+                direct: Default::default(),
+                log: home.join("connection.log"),
             });
             a.manage(app.clone());
 
@@ -559,6 +705,8 @@ fn main() {
             let icon_png = home.join("app.png");
             let _ = fs::write(&icon_png, include_bytes!("../icons/128x128.png"));
             toast::register(APP, &icon_png);
+            // One of ours, left on by a crash or a power cut.
+            std::thread::spawn(hotspot::tidy);
 
             let (h3, gate, live) = (h.clone(), app.clone(), app.clone());
             app.clip.watch(
@@ -619,7 +767,12 @@ fn main() {
                         let h = h.clone();
                         tauri::async_runtime::spawn(async move { let _ = choose(h.clone(), h.state::<App>()).await; });
                     }
-                    "quit" => h.exit(0),
+                    "quit" => {
+                        if let Some(x) = h.state::<App>().direct.lock().unwrap().spot.take() {
+                            hotspot::stop(&x);
+                        }
+                        h.exit(0)
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|t, e| {

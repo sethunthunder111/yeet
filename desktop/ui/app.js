@@ -22,7 +22,7 @@ function court() {
   const p = phone(), pairing = !!S.code;
   $("court").classList.toggle("away", !p || !p.online);
   $("phone").textContent = p ? p.name : "No phone yet";
-  $("phone-line").textContent = !p ? "Pair it once and it stays paired" : !p.online ? "Looking for it on your Wi-Fi" : p.battery == null ? "Connected" : `${p.battery}% battery${p.charging ? ", charging" : ""}`;
+  $("phone-line").textContent = !p ? "Pair it once and it stays paired" : !p.online ? "Looking for it on your Wi-Fi" : S.route ? `Files go over the ${S.route}` : p.battery == null ? "Connected" : `${p.battery}% battery${p.charging ? ", charging" : ""}`;
   $("ring").hidden = !p?.online;
   $("ring").textContent = S.ringing ? "Stop ringing" : "Ring it";
   $("home").hidden = pairing; $("pairing").hidden = !pairing;
@@ -143,11 +143,13 @@ function settings() {
     opt("clipboard", "Sync the clipboard", "Text, pictures and screenshots you copy go to your phone. Copies marked private by a password manager stay here."),
     opt("popups", "Show phone notifications", "As Windows notifications, with reply boxes."),
     opt("startup", "Start with Windows", "Runs in the tray so syncing just works."),
+    opt("direct", "Try a direct 5 GHz link for big files", "New, and not proven on every laptop. The laptop makes its own hotspot while big files move. If it can't, or it's slower, files stay on your Wi-Fi."),
     el("div", { className: "block" }, "Received files go to", el("small", { textContent: s.folder }), el("div", { className: "acts" }, el("button", { textContent: "Change folder", onclick: () => call("choose_folder") }))),
   ];
   for (const m of s.muted) out.push(el("div", { className: "block" }, "Muted app", el("small", { textContent: m }), el("div", { className: "acts" }, el("button", { textContent: "Unmute", onclick: () => call("set", { key: "unmute", value: m }) }))));
   for (const p of S.peers) out.push(el("div", { className: "block" }, p.name, el("small", { textContent: p.online ? "Paired and connected" : "Paired, not connected" }), el("div", { className: "acts" }, el("button", { textContent: "Unpair", onclick: () => call("unpair", { id: p.id }) }))));
   out.push(el("div", { className: "block" }, "Another phone", el("div", { className: "acts" }, el("button", { textContent: "Show a pairing code", onclick: () => call("pair", { on: true }) }))));
+  out.push(el("div", { className: "block" }, "Something not connecting?", el("small", { textContent: "The connection log says which way files went and what failed. It never holds messages, copies or file contents." }), el("div", { className: "acts" }, el("button", { textContent: "Show the log", onclick: () => call("show_log") }))));
   const y = $("settings").scrollTop; $("settings").replaceChildren(...out); $("settings").scrollTop = y;
 }
 

@@ -23,6 +23,14 @@ pub fn run(e: &Engine, cmd: &Value, blob: Vec<u8>) -> io::Result<Value> {
         "name" => Ok({ e.set_name(&s("name")); Value::Null }),
         "app" => Ok(json!(e.send_app(cmd["to"].as_str(), cmd["body"].clone(), blob))),
         "next" => Ok({ e.send_next(&s("id")); Value::Null }),
+        "fast" => {
+            match cmd["addr"].as_str() {
+                Some(a) => e.set_fast(&s("id"), Some(a.parse().map_err(io::Error::other)?)),
+                None if cmd["on"] == true => e.set_fast(&s("id"), None),
+                None => e.clear_fast(&s("id")),
+            }
+            Ok(Value::Null)
+        }
         "stop" => Ok({ e.stop_transfer(&s("id")); Value::Null }),
         "send" => {
             let mut v = Vec::new();
