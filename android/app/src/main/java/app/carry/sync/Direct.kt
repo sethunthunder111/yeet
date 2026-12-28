@@ -28,14 +28,27 @@ object Direct {
     private var tries = 0
     private var wifiBefore = false
     private var test = false
+    private var goal: WifiP2pConfig? = null
+    private var again = 0
 
     /** Android's own word on how the joining goes. */
     private val news = object : BroadcastReceiver() {
+        @SuppressLint("MissingPermission")
         @Suppress("DEPRECATION")
         override fun onReceive(c: Context, i: Intent) {
             if (laptop == null || i.action != WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION) return
             val n = i.getParcelableExtra<NetworkInfo>(WifiP2pManager.EXTRA_NETWORK_INFO) ?: return
             Trail.once("p2p", "direct link: Android says ${n.detailedState}${n.reason?.let { r -> ", $r" } ?: ""}")
+            // It looks for about ten seconds. A hotspot that has only just started is easily missed the first time.
+            val c0 = ch; val g = goal
+            if (n.detailedState == NetworkInfo.DetailedState.FAILED && c0 != null && g != null && again++ < 1) {
+                Link.main.postDelayed({
+                    if (ch === c0 && !on) {
+                        Trail.add("direct link: once more")
+                        m.connect(c0, g, null)
+                    }
+                }, 1000)
+            }
         }
     }
     private var listening = false
@@ -71,7 +84,7 @@ object Direct {
             WifiP2pConfig.Builder().setNetworkName(ssid).setPassphrase(pass).setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_AUTO) // Windows may well have put it on the other band than it was asked for.
                 .enablePersistentMode(false).build()
         }.getOrElse { return@post no("bad hotspot details") }
-        tries = 0
+        tries = 0; again = 0; goal = conf
         p2p.connect(c, conf, object : WifiP2pManager.ActionListener {
             override fun onSuccess() { Link.main.postDelayed({ check(port) }, 700) }
             override fun onFailure(r: Int) = no("Android refused to join (code $r)")
