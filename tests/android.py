@@ -139,6 +139,9 @@ tap("Type it instead"); time.sleep(1); adb(f"input text {wrong}")
 check("a wrong code is refused, and says so", until(lambda: find("[Ww]rong code"), 30) and not h.got(lambda e: e.get("e") == "paired", 0.1))
 if not until(lambda: find("Type it instead"), 10):
     adb("input keyevent 4")
+    # On a slow machine that can leave the app altogether.
+    if not until(lambda: find("Type it instead"), 5):
+        adb(f"am start -W -n {PKG}/.MainActivity", t=90); until(lambda: find("Type it instead"), 30)
 tap("Type it instead"); time.sleep(1); adb(f"input text {code}")
 check("pairs with the typed code", h.got(lambda e: e.get("e") == "online", 30))
 time.sleep(1.5); shot("2-paired")
