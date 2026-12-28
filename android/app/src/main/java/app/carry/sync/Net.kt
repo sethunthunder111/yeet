@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
+import android.os.Build
 
 /** What this phone is connected with. For the log, for the laptop, and to tell why something is slow. */
 object Net {
@@ -27,6 +28,22 @@ object Net {
         val f = i.frequency
         val ch = when { f == 2484 -> 14; f in 2400..2500 -> (f - 2407) / 5; f in 5000..5924 -> (f - 5000) / 5; else -> 0 }
         return "${band(f)}, channel $ch, signal ${i.rssi} dBm, link ${i.txLinkSpeedMbps} up ${i.rxLinkSpeedMbps} down Mbps"
+    }
+
+    @Suppress("DEPRECATION")
+    fun signal() = "${wm.connectionInfo.rssi} dBm"
+
+    /** The router's address on this Wi-Fi. */
+    fun router(): String? {
+        @Suppress("DEPRECATION")
+        val n = cm.allNetworks.find { val c = cm.getNetworkCapabilities(it); c?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true && c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) } ?: return null
+        return cm.getLinkProperties(n)?.routes?.firstOrNull { it.isDefaultRoute && it.gateway is java.net.Inet4Address }?.gateway?.hostAddress
+    }
+
+    /** What this phone's Wi-Fi can do at all. */
+    fun abilities(): String {
+        val v = Build.VERSION.SDK_INT
+        return "5 GHz=${wm.is5GHzBandSupported} Wi-Fi Direct=${wm.isP2pSupported} hotspot beside Wi-Fi=${if (v >= 30) wm.isStaApConcurrencySupported else "?"} two Wi-Fis at once=${if (v >= 31) wm.isStaConcurrencyForLocalOnlyConnectionsSupported else "?"}"
     }
 
     /** What the USB port says, without needing any permission. */

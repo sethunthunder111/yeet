@@ -74,6 +74,8 @@ pub struct TransferInfo {
     pub ms: u64,
     pub paths: Vec<String>,
     pub error: Option<String>,
+    /// How the connection is doing, for the log. Only the sending side knows.
+    pub net: String,
 }
 
 pub type Sink = Arc<dyn Fn(Event, Vec<u8>) + Send + Sync>;
@@ -399,6 +401,7 @@ impl Engine {
             match made.map_err(io::Error::other).and_then(|x| x) {
                 Ok(o) => i.enqueue(&to, Arc::new(o)),
                 Err(e) => i.emit(Event::Transfer(TransferInfo {
+            net: String::new(),
                     id: tid, peer: to, tag, sending: true, state: "failed", name: String::new(), files: 0, bytes: 0,
                     total: 0, rate: 0, ms: 0, paths: vec![], error: Some(e.to_string()),
                 })),
@@ -616,6 +619,7 @@ impl Inner {
 
     fn report_out(&self, peer: &str, o: &Outgoing, state: &'static str, rate: u64, error: Option<String>) {
         self.emit(Event::Transfer(TransferInfo {
+            net: o.prog.net.lock().unwrap().clone(),
             id: o.id.clone(),
             peer: peer.into(),
             tag: o.tag.clone(),
@@ -634,6 +638,7 @@ impl Inner {
 
     fn report_in(&self, peer: &str, i: &Incoming, state: &'static str, rate: u64, error: Option<String>, paths: Vec<PathBuf>) {
         self.emit(Event::Transfer(TransferInfo {
+            net: String::new(),
             id: i.id.clone(),
             peer: peer.into(),
             tag: i.tag.clone(),

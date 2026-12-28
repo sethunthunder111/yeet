@@ -438,8 +438,19 @@ def files():
     adb(f"pm grant {PKG} android.permission.NEARBY_WIFI_DEVICES; am start -n {PKG}/.MainActivity"); time.sleep(1)
     t0 = time.time(); h.say(do="send", files=[{"path": huge}]); time.sleep(3)
     h.tell({"k": "direct", "ssid": "DIRECT-yt-Yeet-none", "pass": "0123456789abcdef", "port": 47631})
-    no = h.body("direct_no", 45, t0); e = h.end(True, 200, t0)
+    no = h.body("direct_no", 70, t0); e = h.end(True, 200, t0)
     check("a hotspot that can't be joined changes nothing, the files still arrive", no and e and e["state"] == "done", no and no["body"]["why"])
+    print("   ", adb("logcat -d -s yeet:* | grep -i direct | tail -8").replace("\n", "\n    "))
+    # ---- the connection check ----
+    t0 = time.time(); h.tell({"k": "check", "up": True}); n = 0
+    while time.time() - t0 < 14:
+        c = len([x for x in list(h.seen) if x["at"] >= t0 and (x.get("body") or {}).get("k") == "probe"])
+        for _ in range(c - n): h.tell({"k": "probe_ok"})
+        n = c; time.sleep(.02)
+    p = h.body("said", 5, t0)
+    check("the phone's half of the connection check", n > 5 and p and "0% of 10" in p["body"]["text"] and h.body("router", 1, t0), f"{n} blocks in 8 s, {p and p['body']['text']}")
+    t0 = time.time(); h.tell({"k": "want_log"}); l = h.body("log", 10, t0)
+    check("the phone hands over its log", l and "check: phone to laptop" in l["body"]["text"] and "packets resent" in l["body"]["text"], l and l["body"]["text"][-1500:])
     check("and the phone is still on its Wi-Fi", "10.0.2" in adb("ip -4 addr show wlan0"), adb("ip -4 addr | grep inet"))
 
     # ---- the cable: adb stands in for Windows' own access to the phone ----

@@ -146,7 +146,11 @@ object Link {
             "clip" -> if (prefs.getBoolean("clipboard", true)) Clip.put(m, blob)
             "notif_dismiss" -> Notes.instance?.dismiss(m.getString("key"))
             "notif_reply" -> Notes.instance?.reply(m.getString("key"), m.optInt("i", -1), m.getString("text"))
-            "direct" -> Direct.join(from, m.getString("ssid"), m.getString("pass"), m.getInt("port"), m.optBoolean("five", true))
+            "direct" -> Direct.join(from, m.getString("ssid"), m.getString("pass"), m.getInt("port"), m.optBoolean("five", true), m.optBoolean("test"))
+            "check" -> Check.start(m.optBoolean("up"))
+            "probe" -> Check.got()
+            "probe_ok" -> Check.more()
+            "want_log" -> tell(obj("k" to "log", "text" to Trail.text()))
             "cable" -> Cable.begin(from, m.getString("test"))
             "cable_why" -> main.post { Cable.problem = m.optString("text").take(200).ifEmpty { null } }
             "took" -> Trail.add("laptop: ${m.optString("text").take(120)}")
@@ -157,6 +161,7 @@ object Link {
     }
 
     private val begun = HashSet<String>()
+    private val noted = HashMap<String, Pair<Long, Long>>()
 
     private fun tellNet() { tell(obj("k" to "net", "text" to Net.full())) }
 
@@ -174,10 +179,19 @@ object Link {
             LinkService.instance?.moving(moves.any { it.state == "moving" })
         }
         val key = t.id + t.sending
+        val net = e.optString("net")
+        if (t.live) {
+            val (at, b) = noted[key] ?: (System.currentTimeMillis() to t.bytes).also { noted[key] = it }
+            val gone = System.currentTimeMillis() - at
+            if (gone >= 5000) {
+                noted[key] = System.currentTimeMillis() to t.bytes
+                Trail.add("${t.bytes / 1000} of ${t.total / 1000} KB, ${(t.bytes - b) / gone} KB/s, signal ${Net.signal()}${if (net.isEmpty()) "" else ", $net"}")
+            }
+        } else noted.remove(key)
         if (t.state == "moving" && begun.add(key)) { Trail.add("${if (t.sending) "sending" else "getting"} ${t.files} files, ${size(t.total)}, over ${Net.brief()}, phone on ${Net.full()}"); tellNet() }
         if (!t.live && begun.remove(key)) {
             val how = when (t.state) { "stopped" -> "stopped ${t.error ?: "on this phone"}"; "failed" -> "failed: ${t.error}"; else -> t.state }
-            Trail.add("${if (t.sending) "sent" else "got"} ${size(t.bytes)} of ${size(t.total)} in ${t.ms / 1000} s (${size(t.bytes * 1000 / t.ms.coerceAtLeast(1))}/s), $how, at the end over ${Net.brief()}")
+            Trail.add("${if (t.sending) "sent" else "got"} ${size(t.bytes)} of ${size(t.total)} in ${t.ms / 1000} s (${size(t.bytes * 1000 / t.ms.coerceAtLeast(1))}/s), $how, at the end over ${Net.brief()}${if (net.isEmpty()) "" else ", $net"}")
         }
         if (t.state == "done" && !t.sending) LinkService.instance?.arrived(t)
     }

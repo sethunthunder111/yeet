@@ -151,7 +151,7 @@ function settings() {
   for (const m of s.muted) out.push(el("div", { className: "block" }, "Muted app", el("small", { textContent: m }), el("div", { className: "acts" }, el("button", { textContent: "Unmute", onclick: () => call("set", { key: "unmute", value: m }) }))));
   for (const p of S.peers) out.push(el("div", { className: "block" }, p.name, el("small", { textContent: p.online ? "Paired and connected" : "Paired, not connected" }), el("div", { className: "acts" }, el("button", { textContent: "Unpair", onclick: () => call("unpair", { id: p.id }) }))));
   out.push(el("div", { className: "block" }, "Another phone", el("div", { className: "acts" }, el("button", { textContent: "Show a pairing code", onclick: () => call("pair", { on: true }) }))));
-  out.push(el("div", { className: "block" }, "Something not connecting?", el("small", { textContent: "The connection log says which way files went and what failed. It never holds messages, copies or file contents." }), el("div", { className: "acts" }, el("button", { textContent: "Show the log", onclick: () => call("show_log") }))));
+  out.push(el("div", { className: "block" }, "Something not connecting?", el("small", { textContent: "The connection log says which way files went and what failed. It never holds messages, copies or file contents." }), ...(S.check || []).map((t) => el("small", { textContent: t })), el("div", { className: "acts" }, el("button", { textContent: "Check the connection", onclick: () => call("check") }), el("button", { textContent: "Show the log", onclick: () => call("show_log") }))));
   const y = $("settings").scrollTop; $("settings").replaceChildren(...out); $("settings").scrollTop = y;
 }
 

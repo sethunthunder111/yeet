@@ -108,7 +108,7 @@ let e = await got((e) => e.e === "transfer" && ["done", "failed"].includes(e.sta
 const dir = join(process.env.USERPROFILE, "Downloads", "Yeet");
 check("1 GB phone to laptop, same bytes", e?.state === "done" && (await hash(big)) === (await hash(join(dir, "movie.bin"))), `${Math.round(e?.total / e?.ms / 1000)} MB/s on this one machine`);
 const trail = () => ps("Get-Content -Raw (Join-Path $env:APPDATA 'app.carry.sync\\connection.log')");
-check("a hotspot this machine can't make is given up on, files unharmed", !!(await until(() => /no hotspot: /.test(trail()), 60000)), trail().split("\n").filter((l) => /hotspot/.test(l)).join(" | "));
+check("a hotspot this machine can't make is given up on, files unharmed", !!(await until(() => /Windows hotspot: no good: /.test(trail()), 60000)), trail().split("\n").filter((l) => /hotspot|group/i.test(l)).join(" | "));
 check("the connection log holds nothing private", !/Lunch|482913|480 915|movie|from the laptop/.test(trail()));
 seen.length = 0;
 spawn(exe, [big]); // What "Send to > Yeet" does.
@@ -117,6 +117,25 @@ check("1 GB laptop to phone through Send to, same bytes", e?.state === "done" &&
 await js(`document.querySelector('[data-tab=files]').click()`); await sleep(2500); await shot("files");
 await js(`document.querySelector('[data-tab=settings]').click()`); await sleep(300); await shot("settings");
 desktop("desktop.png");
+
+// The connection check. This script plays the phone: it answers blocks, sends some, and hands over its log.
+const block = join(tmp, "block"); writeFileSync(block, Buffer.alloc(128 << 10, 7));
+let from = seen.length, sends = 0;
+const phone = setInterval(() => {
+  for (; from < seen.length; from++) {
+    const b = seen[from].body ?? {};
+    if (b.k === "check") { tell({ k: "router", ip: "127.0.0.1" }); tell({ k: "router", ip: "10.255.255.1" }); if (b.up) { sends = 40; tell({ k: "probe" }, block); tell({ k: "probe" }, block); } }
+    if (b.k === "probe_ok" && sends-- > 0) tell({ k: "probe" }, block);
+    if (b.k === "probe") tell({ k: "probe_ok" });
+    if (b.k === "want_log") tell({ k: "log", text: "Yeet test phone\nline two" });
+  }
+}, 20);
+await js(`[...document.querySelectorAll("button")].find((b) => b.textContent === "Check the connection").click()`);
+const done = await until(() => js(`S.check.some((l) => l.startsWith("Done")) && S.check.join(" | ")`), 120000);
+check("the connection check measures both ways and tries both hotspots", /Phone to laptop over Wi-Fi: [\d.]+ MB/.test(done) && /Laptop to phone over Wi-Fi: [\d.]+ MB/.test(done) && /Wi-Fi Direct group: /.test(done) && /Windows hotspot: /.test(done), done ?? await js(`S.check.join(" | ")`));
+await js(`document.querySelector("#settings").scrollTop = 1e6`); await sleep(400); await shot("check");
+check("the phone's log is in the laptop's", /Yeet test phone\r?\n\s+line two/.test(trail()), trail().split("\n").slice(-30).join(" | "));
+clearInterval(phone);
 
 // The installer's work.
 check("the installer added the firewall rule, local network only", /LocalSubnet/i.test(ps("netsh advfirewall firewall show rule name=Yeet")));

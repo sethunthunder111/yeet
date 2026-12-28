@@ -174,6 +174,7 @@ pub struct Progress {
     pub total: u64,
     pub started: Instant,
     pub touched: Mutex<Instant>,
+    pub net: Mutex<String>,
     pub finished: AtomicBool,
     pub wake: Notify,
 }
@@ -182,11 +183,18 @@ impl Progress {
     fn new(total: u64) -> Self {
         Self {
             bytes: AtomicU64::new(0),
+            net: Default::default(),
             total,
             started: Instant::now(),
             touched: Mutex::new(Instant::now()),
             finished: AtomicBool::new(false),
             wake: Notify::new(),
+        }
+    }
+    /// How the connection is doing, in the system's own numbers.
+    fn see(&self, s: &Stream) {
+        if let Some(t) = crate::net::tcp(s) {
+            *self.net.lock().unwrap() = t;
         }
     }
     fn touch(&self) {
@@ -332,6 +340,7 @@ impl Outgoing {
         });
         while let Some(b) = rx.recv().await {
             s.write_all(&b).await?;
+            self.prog.see(&s);
             self.prog.bytes.fetch_add(b.len() as u64 - 40, Relaxed);
             self.prog.touch();
         }

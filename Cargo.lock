@@ -5078,11 +5078,12 @@ dependencies = [
 
 [[package]]
 name = "yeet-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "getrandom 0.3.4",
  "if-addrs",
+ "libc",
  "rcgen",
  "ring",
  "rustls",
@@ -5096,7 +5097,7 @@ dependencies = [
 
 [[package]]
 name = "yeet-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "arboard",
  "blake3",
@@ -5116,7 +5117,7 @@ dependencies = [
 
 [[package]]
 name = "yeet-jni"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "jni",
  "serde_json",

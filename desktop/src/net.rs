@@ -53,3 +53,36 @@ pub fn describe() -> String {
 pub fn describe() -> String {
     "unknown".into()
 }
+
+/// How the way to the router holds up: ten small questions, how many got lost, how long the answers took.
+#[cfg(windows)]
+pub fn ping(ip: &str) -> String {
+    use windows::Win32::NetworkManagement::IpHelper::*;
+    let Ok(a) = ip.parse::<std::net::Ipv4Addr>() else { return "no address".into() };
+    let to = u32::from_ne_bytes(a.octets());
+    let mut ms: Vec<u32> = vec![];
+    unsafe {
+        let Ok(h) = IcmpCreateFile() else { return "can't ask".into() };
+        for _ in 0..10 {
+            let q = [1u8; 32];
+            let mut b = [0u64; 32];
+            let size = size_of_val(&b) as u32;
+            if IcmpSendEcho(h, to, q.as_ptr() as _, 32, None, b.as_mut_ptr() as _, size, 800) > 0 {
+                let r = &*(b.as_ptr() as *const ICMP_ECHO_REPLY);
+                if r.Status == 0 {
+                    ms.push(r.RoundTripTime);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = IcmpCloseHandle(h);
+    }
+    if ms.is_empty() {
+        return "no answer to 10 pings".into();
+    }
+    format!("{} of 10 pings answered, {} ms on average, {} at worst", ms.len(), ms.iter().sum::<u32>() / ms.len() as u32, ms.iter().max().unwrap())
+}
+#[cfg(not(windows))]
+pub fn ping(_: &str) -> String {
+    "unknown".into()
+}

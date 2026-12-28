@@ -7,6 +7,7 @@ pub mod discovery;
 pub mod engine;
 pub mod identity;
 mod pairing;
+mod net;
 pub mod paths;
 pub mod proto;
 mod tls;

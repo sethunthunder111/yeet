@@ -35,11 +35,13 @@ struct Settings {
     popups: bool,
     startup: bool,
     direct: bool,
+    /// The kind of hotspot that worked last time.
+    hot: String,
     muted: Vec<String>,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { folder: PathBuf::new(), clipboard: true, popups: true, startup: true, direct: true, muted: vec![] }
+        Self { folder: PathBuf::new(), clipboard: true, popups: true, startup: true, direct: true, hot: String::new(), muted: vec![] }
     }
 }
 
@@ -74,6 +76,10 @@ struct Live {
     spot_why: Option<String>,
     phone_net: Option<String>,
     began: HashMap<String, Instant>,
+    /// Per transfer: when and at how many bytes the log last mentioned it.
+    said: HashMap<String, (Instant, u64)>,
+    /// What the connection check is doing, or found.
+    check: Vec<String>,
 }
 
 #[derive(Default)]
@@ -95,6 +101,8 @@ struct Direct {
     busy: bool,
     joined: bool,
     gone: Option<String>,
+    /// The band the phone found it on.
+    mhz: u64,
     rest: Option<Instant>,
     /// How long it took from asking for a hotspot to files using it.
     took: Option<Duration>,
@@ -110,6 +118,8 @@ struct Shared {
     direct: Mutex<Direct>,
     cable: Mutex<Usb>,
     log: PathBuf,
+    probe: Mutex<Option<Probe>>,
+    logs: std::sync::atomic::AtomicU64,
 }
 type App = Arc<Shared>;
 
@@ -157,7 +167,7 @@ impl Shared {
             .collect();
         json!({
             "peers": peers, "notes": l.notes, "icons": l.icons, "transfers": l.transfers, "code": l.code,
-            "pair_error": l.pair_error, "clip": l.clip, "ringing": l.ringing, "route": l.route, "tips": [&l.cable_why, &l.spot_why], "phone_net": l.phone_net, "settings": self.settings(),
+            "pair_error": l.pair_error, "clip": l.clip, "ringing": l.ringing, "route": l.route, "tips": [&l.cable_why, &l.spot_why], "phone_net": l.phone_net, "check": l.check, "settings": self.settings(),
         })
     }
     fn push_clip(&self, c: Clip) -> bool {
@@ -185,8 +195,11 @@ fn clock() -> String {
 /// What the connection did, for when something needs looking into. Never what was in a message, a copy or a file.
 fn trail(s: &App, line: &str) {
     use std::io::Write;
-    if fs::metadata(&s.log).is_ok_and(|m| m.len() > 200_000) {
-        let _ = fs::remove_file(&s.log);
+    if fs::metadata(&s.log).is_ok_and(|m| m.len() > 600_000) {
+        // Keep the newer half.
+        let old = fs::read_to_string(&s.log).unwrap_or_default();
+        let lines: Vec<&str> = old.lines().collect();
+        let _ = fs::write(&s.log, lines[lines.len() / 2..].join("\n") + "\n");
     }
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&s.log) {
         let _ = writeln!(f, "{} {line}", clock());
@@ -354,98 +367,242 @@ fn go_direct(h: &AppHandle, s: &App, peer: String) {
             return;
         }
         d.busy = true;
-        d.joined = false;
-        d.gone = None;
     }
     let (h, s) = (h.clone(), s.clone());
     std::thread::spawn(move || {
-        // Bytes over seconds. The momentary speed jumps around, and can be 0 on a slow link.
-        let moved = |s: &App| s.live.lock().unwrap().transfers.iter().map(|t| t.bytes).sum::<u64>();
-        let per_s = |from: u64, to: u64, t: Instant| to.saturating_sub(from) * 1000 / (t.elapsed().as_millis() as u64).max(1);
-        let why = (|| -> Result<(), String> {
-            let net = hotspot::online();
-            let asked = Instant::now();
-            let had = moved(&s);
-            trail(&s, &format!("starting a hotspot, laptop on {}", net::describe()));
-            let spot = hotspot::start()?;
-            let (ssid, pass, five) = (spot.ssid.clone(), spot.pass.clone(), spot.five);
-            let kind = if five { "5 GHz" } else { "2.4 GHz" };
-            if let Some(n) = &spot.note {
-                trail(&s, &format!("not a 5 GHz hotspot: {n}"));
-            }
-            s.direct.lock().unwrap().spot = Some(spot);
-            trail(&s, &format!("{kind} hotspot up after {:.1} s", asked.elapsed().as_secs_f32()));
-            s.e().send_app(Some(&peer), json!({"k": "direct", "ssid": ssid, "pass": pass, "port": s.e().port(), "five": five}), vec![]);
-            let begun = Instant::now();
-            let (mut quiet, mut cut, mut before, mut on) = (0, 0, 0, None::<Instant>);
-            let mut mark = None::<(Instant, u64)>;
-            loop {
-                std::thread::sleep(Duration::from_secs(1));
-                {
-                    let wired = s.cable.lock().unwrap().using.is_some();
-                    let mut d = s.direct.lock().unwrap();
-                    if wired {
-                        return Ok(());
-                    }
-                    if let Some(w) = d.gone.take() {
-                        return Err(w);
-                    }
-                    if d.joined && on.is_none() {
-                        on = Some(Instant::now());
-                        before = per_s(had, moved(&s), asked);
-                        d.took = Some(asked.elapsed());
-                        s.live.lock().unwrap().route = Some(format!("{kind} hotspot"));
-                        trail(&s, &format!("phone joined after {:.1} s, was at {} KB/s", asked.elapsed().as_secs_f32(), before / 1000));
-                    }
-                }
-                cut = if net && !hotspot::online() { cut + 1 } else { 0 };
-                if cut >= 4 {
-                    return Err("it cut the laptop's internet".into());
-                }
-                if on.is_none() && begun.elapsed() > Duration::from_secs(40) {
-                    return Err("the phone didn't join in time".into());
-                }
-                // The first seconds go into switching over.
-                if mark.is_none() && on.is_some_and(|t| t.elapsed().as_secs() >= 2) {
-                    mark = Some((Instant::now(), moved(&s)));
-                }
-                if let Some((t, b)) = mark.filter(|m| m.0.elapsed().as_secs() == 8) {
-                    let r = per_s(b, moved(&s), t);
-                    trail(&s, &format!("over the hotspot: {} KB/s", r / 1000));
-                    let still = s.live.lock().unwrap().transfers.iter().any(|t| t.state == "moving");
-                    if still && r < before / 10 * 8 {
-                        return Err(FASTER.into());
-                    }
-                }
-                let moving = s.live.lock().unwrap().transfers.iter().any(|t| ["moving", "waiting"].contains(&t.state));
-                quiet = if moving { 0 } else { quiet + 1 };
-                if quiet >= 15 {
-                    return Ok(());
-                }
-            }
-        })();
-        let wired = s.cable.lock().unwrap().using.is_some();
-        if !wired {
-            s.e().clear_fast(&peer);
-        }
-        s.e().send_app(Some(&peer), json!({"k": "direct_off", "keep": wired}), vec![]);
-        let spot = s.direct.lock().unwrap().spot.take();
-        if let Some(x) = spot {
-            hotspot::stop(&x);
-        }
-        if !wired {
-            s.live.lock().unwrap().route = None;
-        }
+        let why = hotspots(&h, &s, &peer, false);
         s.live.lock().unwrap().spot_why = why.as_ref().err().map(|e| if e == FASTER { "Files went over the Wi-Fi, because it was faster than the hotspot.".into() } else { format!("Files went over the Wi-Fi. The hotspot didn't work: {e}.") });
-        trail(&s, &match &why { Ok(()) => "hotspot off, files are done".into(), Err(e) => format!("no hotspot: {e}") });
         let mut d = s.direct.lock().unwrap();
         d.busy = false;
-        d.joined = false;
-        // Don't keep trying what just failed.
-        d.rest = why.is_err().then(|| Instant::now() + Duration::from_secs(180));
+        // Trying costs the Wi-Fi speed, on both ends. Don't keep doing what just failed.
+        d.rest = why.is_err().then(|| Instant::now() + Duration::from_secs(1800));
         drop(d);
         refresh(&h);
     });
+}
+
+/// Each kind of hotspot in turn, the one that worked last time first. `test`: no files, only see which can be joined.
+fn hotspots(h: &AppHandle, s: &App, peer: &str, test: bool) -> Result<(), String> {
+    use hotspot::Way::*;
+    let ways = if s.settings().hot == Mobile.key() { [Mobile, Direct] } else { [Direct, Mobile] };
+    let mut last = Err(String::new());
+    for way in ways {
+        if !test && !s.live.lock().unwrap().transfers.iter().any(|t| ["moving", "waiting"].contains(&t.state)) {
+            break;
+        }
+        last = one_hotspot(h, s, peer, way, test);
+        let joined = s.direct.lock().unwrap().joined;
+        trail(s, &format!("{}: {}", way.name(), match &last { Ok(()) => "off again, it worked".to_string(), Err(e) => format!("no good: {e}") }));
+        if joined && last.is_ok() {
+            s.change(|x| x.hot = way.key().into());
+        }
+        if test {
+            let mhz = s.direct.lock().unwrap().mhz;
+            say_check(h, s, &format!("{}: {}", way.name(), match &last { Ok(()) => format!("your phone joined it{}", band(mhz)), Err(e) => format!("didn't work. {e}.") }));
+        } else if joined || last.is_ok() {
+            break;
+        }
+    }
+    last
+}
+
+fn band(mhz: u64) -> &'static str {
+    match mhz { 0 => "", 1..3000 => " on 2.4 GHz", 3000..5925 => " on 5 GHz", _ => " on 6 GHz" }
+}
+
+fn one_hotspot(h: &AppHandle, s: &App, peer: &str, way: hotspot::Way, test: bool) -> Result<(), String> {
+    {
+        let mut d = s.direct.lock().unwrap();
+        d.joined = false;
+        d.gone = None;
+        d.mhz = 0;
+    }
+    // Bytes over seconds. The momentary speed jumps around, and can be 0 on a slow link.
+    let moved = |s: &App| s.live.lock().unwrap().transfers.iter().map(|t| t.bytes).sum::<u64>();
+    let per_s = |from: u64, to: u64, t: Instant| to.saturating_sub(from) * 1000 / (t.elapsed().as_millis() as u64).max(1);
+    let why = (|| -> Result<(), String> {
+        let net = hotspot::online();
+        let asked = Instant::now();
+        let had = moved(s);
+        trail(s, &format!("starting a {}, laptop on {}", way.name(), net::describe()));
+        let s2 = s.clone();
+        let spot = hotspot::start(way, move |l| trail(&s2, &l))?;
+        let (ssid, pass, five) = (spot.ssid.clone(), spot.pass.clone(), spot.five);
+        if let Some(n) = &spot.note {
+            trail(s, &format!("not asked for 5 GHz: {n}"));
+        }
+        s.direct.lock().unwrap().spot = Some(spot);
+        trail(s, &format!("{} up after {:.1} s{}", way.name(), asked.elapsed().as_secs_f32(), if five { ", asked for 5 GHz" } else { "" }));
+        s.e().send_app(Some(peer), json!({"k": "direct", "ssid": ssid, "pass": pass, "port": s.e().port(), "five": five, "test": test}), vec![]);
+        let begun = Instant::now();
+        let (mut quiet, mut cut, mut before, mut on) = (0, 0, 0, None::<Instant>);
+        let mut mark = None::<(Instant, u64)>;
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            {
+                let wired = s.cable.lock().unwrap().using.is_some();
+                let mut d = s.direct.lock().unwrap();
+                if wired && !test {
+                    return Ok(());
+                }
+                if let Some(w) = d.gone.take() {
+                    return Err(w);
+                }
+                if d.joined && on.is_none() {
+                    on = Some(Instant::now());
+                    before = per_s(had, moved(s), asked);
+                    d.took = Some(asked.elapsed());
+                    trail(s, &format!("phone joined{} after {:.1} s, was at {} KB/s", band(d.mhz), asked.elapsed().as_secs_f32(), before / 1000));
+                    if test {
+                        return Ok(());
+                    }
+                    s.live.lock().unwrap().route = Some(format!("hotspot{}", band(d.mhz)));
+                }
+            }
+            cut = if net && !hotspot::online() { cut + 1 } else { 0 };
+            if cut >= 4 {
+                return Err("it cut the laptop's internet".into());
+            }
+            if on.is_none() && begun.elapsed() > Duration::from_secs(45) {
+                return Err("the phone didn't join in time".into());
+            }
+            // The first seconds go into switching over.
+            if mark.is_none() && on.is_some_and(|t| t.elapsed().as_secs() >= 2) {
+                mark = Some((Instant::now(), moved(s)));
+            }
+            if let Some((t, b)) = mark.filter(|m| m.0.elapsed().as_secs() == 8) {
+                let r = per_s(b, moved(s), t);
+                trail(s, &format!("over the hotspot: {} KB/s", r / 1000));
+                let still = s.live.lock().unwrap().transfers.iter().any(|t| t.state == "moving");
+                if still && r < before / 10 * 8 {
+                    return Err(FASTER.into());
+                }
+            }
+            let moving = s.live.lock().unwrap().transfers.iter().any(|t| ["moving", "waiting"].contains(&t.state));
+            quiet = if moving || test { 0 } else { quiet + 1 };
+            // Nobody is waiting for it any more, joined or not.
+            if quiet >= 15 {
+                return Ok(());
+            }
+        }
+    })();
+    let wired = s.cable.lock().unwrap().using.is_some();
+    if !wired {
+        s.e().clear_fast(peer);
+    }
+    s.e().send_app(Some(peer), json!({"k": "direct_off", "keep": wired}), vec![]);
+    let spot = s.direct.lock().unwrap().spot.take();
+    if let Some(x) = spot {
+        hotspot::stop(&x);
+    }
+    if !wired {
+        s.live.lock().unwrap().route = None;
+    }
+    refresh(h);
+    why
+}
+
+// ---- the connection check ----
+
+fn say_check(h: &AppHandle, s: &App, line: &str) {
+    trail(s, &format!("check: {line}"));
+    s.live.lock().unwrap().check.push(line.into());
+    refresh(h);
+}
+
+/// Measures every way there is without a file, in the open, and leaves it all in the log.
+fn run_check(h: AppHandle, s: App) -> Result<(), String> {
+    let peer = s.e().peers().into_iter().find(|p| p.2).map(|p| p.0).ok_or("Your phone isn't connected")?;
+    {
+        let mut d = s.direct.lock().unwrap();
+        if d.busy || s.probe.lock().unwrap().is_some() {
+            return Err("It's busy with files. Try again when they're done".into());
+        }
+        d.busy = true;
+    }
+    s.live.lock().unwrap().check.clear();
+    std::thread::spawn(move || {
+        trail(&s, &format!("---- check started, laptop on {}", net::describe()));
+        say_check(&h, &s, "Checking your Wi-Fi. This takes about a minute.");
+        for up in [true, false] {
+            *s.probe.lock().unwrap() = Some(Probe::default());
+            s.e().send_app(Some(&peer), json!({"k": "check", "up": up}), vec![]);
+            if !up {
+                // One on its way and one waiting, so the link never runs dry and nothing piles up.
+                probe_out(&s, &peer);
+                probe_out(&s, &peer);
+            }
+            let t = Instant::now();
+            let router = |s: &App| s.probe.lock().unwrap().as_ref().and_then(|p| p.router.clone());
+            while t.elapsed() < Duration::from_secs(3) && router(&s).is_none() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if let Some(r) = router(&s) {
+                trail(&s, &format!("laptop to the router, link busy: {}", net::ping(&r)));
+            }
+            std::thread::sleep(Duration::from_secs(9).saturating_sub(t.elapsed()));
+            let p = s.probe.lock().unwrap().take().unwrap_or_default();
+            let what = if up { "Phone to laptop over Wi-Fi" } else { "Laptop to phone over Wi-Fi" };
+            say_check(&h, &s, &match p.rate() {
+                Some(r) => format!("{what}: {:.1} MB/s", r as f64 / 1e6),
+                None => format!("{what}: too slow to measure"),
+            });
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        let able = s.direct.lock().unwrap().able.contains(&peer);
+        if able {
+            let _ = hotspots(&h, &s, &peer, true);
+        } else {
+            say_check(&h, &s, "Hotspot: the phone hasn't allowed it, or it's switched off there");
+        }
+        let mut d = s.direct.lock().unwrap();
+        d.busy = false;
+        d.rest = None;
+        drop(d);
+        phone_log(&s);
+        say_check(&h, &s, "Done. Press Show the log and send me that file.");
+        trail(&s, "---- check done");
+    });
+    Ok(())
+}
+
+/// A stretch of the shared network being measured.
+#[derive(Default)]
+struct Probe {
+    first: Option<Instant>,
+    last: Option<Instant>,
+    bytes: u64,
+    router: Option<String>,
+}
+impl Probe {
+    /// From the first block's arrival to the last, so the first one doesn't count.
+    fn count(&mut self, n: usize) {
+        self.last = Some(Instant::now());
+        if self.first.is_none() { self.first = self.last } else { self.bytes += n as u64 }
+    }
+    fn rate(&self) -> Option<u64> {
+        let ms = self.last?.duration_since(self.first?).as_millis() as u64;
+        (ms > 0).then(|| self.bytes * 1000 / ms)
+    }
+}
+const PROBE: usize = 128 << 10;
+
+fn probe_out(s: &App, to: &str) {
+    // Sealed on the way, so what's in it doesn't matter.
+    s.e().send_app(Some(to), json!({"k": "probe"}), vec![7; PROBE]);
+}
+
+/// Ask the phone for its log and give it a moment, so one file tells the whole story.
+fn phone_log(s: &App) {
+    let n = s.logs.load(std::sync::atomic::Ordering::Relaxed);
+    if s.e().send_app(None, json!({"k": "want_log"}), vec![]) {
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(100));
+            if s.logs.load(std::sync::atomic::Ordering::Relaxed) != n {
+                break;
+            }
+        }
+    }
 }
 
 fn refresh(h: &AppHandle) {
@@ -485,7 +642,20 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
             if first {
                 trail(&s, &format!("{} {} files, {} KB, over {}, laptop on {}", if t.sending { "sending" } else { "getting" }, t.files, t.total / 1000, way(&s), net::describe()));
             }
+            // A line now and then, so a stall shows, and what else was going on just then.
+            let line = {
+                let mut l = s.live.lock().unwrap();
+                let (at, b) = *l.said.entry(t.id.clone()).or_insert((Instant::now(), t.bytes));
+                (!ended && at.elapsed() >= Duration::from_secs(5)).then(|| {
+                    l.said.insert(t.id.clone(), (Instant::now(), t.bytes));
+                    format!("{} of {} KB, {} KB/s", t.bytes / 1000, t.total / 1000, t.bytes.saturating_sub(b) / (at.elapsed().as_millis() as u64).max(1))
+                })
+            };
+            if let Some(l) = line {
+                trail(&s, &l);
+            }
             if ended {
+                s.live.lock().unwrap().said.remove(&t.id);
                 s.live.lock().unwrap().began.remove(&t.id);
                 let how = match (t.state, &t.error) { ("stopped", None) => "stopped on this laptop".to_string(), (x, Some(e)) => format!("{x} {e}"), (x, None) => x.into() };
                 trail(&s, &format!("{} {} of {} KB in {} s ({} KB/s), {how}, at the end over {}", if t.sending { "sent" } else { "got" }, t.bytes / 1000, t.total / 1000, t.ms / 1000, t.bytes / t.ms.max(1), way(&s)));
@@ -663,10 +833,39 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
             let mut d = s.direct.lock().unwrap();
             if d.busy && d.spot.is_some() && s.cable.lock().unwrap().using.is_none() {
                 d.joined = true;
+                d.mhz = m["mhz"].as_u64().unwrap_or(0);
                 drop(d);
-                s.e().set_fast(&id, None);
+                if m["test"] != true {
+                    s.e().set_fast(&id, None);
+                }
             }
         }
+        "probe" => {
+            let mut p = s.probe.lock().unwrap();
+            if let Some(p) = p.as_mut() {
+                p.count(blob.len());
+                s.e().send_app(Some(&id), json!({"k": "probe_ok"}), vec![]);
+            }
+        }
+        "probe_ok" => {
+            let more = s.probe.lock().unwrap().as_mut().map(|p| p.count(PROBE)).is_some();
+            if more {
+                probe_out(s, &id);
+            }
+        }
+        "router" => {
+            if let (Some(p), Ok(a)) = (s.probe.lock().unwrap().as_mut(), str("ip").parse::<std::net::Ipv4Addr>()) {
+                if a.is_private() {
+                    p.router = Some(a.to_string());
+                }
+            }
+        }
+        "log" => {
+            let t: String = str("text").chars().filter(|c| *c == '\n' || !c.is_control()).take(60_000).collect();
+            trail(s, &format!("the phone's own log:\n    {}\n    (end of the phone's log)", t.replace('\n', "\n    ")));
+            s.logs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        "said" => trail(s, &format!("phone: {}", str("text").chars().filter(|c| !c.is_control()).take(300).collect::<String>())),
         "direct_no" => {
             let mut d = s.direct.lock().unwrap();
             if d.busy {
@@ -876,7 +1075,15 @@ fn ring(s: State<App>, on: bool) -> Result<(), String> {
 #[tauri::command]
 fn show_log(s: State<App>) {
     trail(s.inner(), &format!("log opened, laptop on {}, phone on {}", net::describe(), s.live.lock().unwrap().phone_net.clone().unwrap_or("?".into())));
-    reveal(&s.log);
+    let s = s.inner().clone();
+    std::thread::spawn(move || {
+        phone_log(&s);
+        reveal(&s.log);
+    });
+}
+#[tauri::command]
+fn check(h: AppHandle, s: State<App>) -> Result<(), String> {
+    run_check(h, s.inner().clone())
 }
 #[tauri::command]
 fn unpair(s: State<App>, id: String) {
@@ -913,7 +1120,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            state, pair, choose, choose_folder, send_clipboard, transfer, note, ring, unpair, set, show_log
+            state, pair, choose, choose_folder, send_clipboard, transfer, note, ring, unpair, set, show_log, check
         ])
         .setup(|a| {
             let h = a.handle().clone();
@@ -943,6 +1150,8 @@ fn main() {
                 direct: Default::default(),
                 cable: Default::default(),
                 log: home.join("connection.log"),
+                probe: Default::default(),
+                logs: Default::default(),
             });
             a.manage(app.clone());
 
