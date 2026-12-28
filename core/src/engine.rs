@@ -162,6 +162,14 @@ enum Way {
     /// Packs in a folder both can reach over a cable.
     Cable(Arc<dyn Shelf>),
 }
+impl Way {
+    /// A cable that's gone leaves half a file behind, and nobody asks for the rest of it.
+    fn sweep(&self) {
+        if let Way::Cable(s) = self {
+            s.sweep();
+        }
+    }
+}
 
 /// Sent, but not yet confirmed.
 struct Owed {
@@ -434,8 +442,10 @@ impl Engine {
         self.inner.rerouted(peer);
     }
     pub fn clear_fast(&self, peer: &str) {
-        if self.inner.fast.lock().unwrap().remove(peer).is_some() {
+        let was = self.inner.fast.lock().unwrap().remove(peer);
+        if let Some(w) = was {
             self.inner.rerouted(peer);
+            w.sweep();
         }
     }
 
@@ -525,8 +535,10 @@ impl Inner {
         }
     }
     fn lose_fast(&self, peer: &str) {
-        if self.fast.lock().unwrap().remove(peer).is_some() {
+        let was = self.fast.lock().unwrap().remove(peer);
+        if let Some(w) = was {
             self.rerouted(peer);
+            w.sweep();
             self.emit(Event::RouteLost { id: peer.into() });
         }
     }

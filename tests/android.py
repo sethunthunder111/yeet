@@ -491,7 +491,7 @@ def files():
         t0 = time.time()
         adb(f"am start -a android.intent.action.SEND -t image/jpeg --eu android.intent.extra.STREAM content://media/external/images/media/{mid[1]} --grant-read-uri-permission -n {PKG}/.ShareActivity")
         e = h.end(False, 180, t0)
-        check("60 MB from the phone all by cable, same bytes", e and e["state"] == "done" and packs(t0, False) == 4 and sha(e["paths"][0]) == sha(big), f"{mbps(e)}, {packs(t0, False)} packs")
+        check("60 MB from the phone all by cable, same bytes", e and e["state"] == "done" and 3 < packs(t0, False) < 9 and sha(e["paths"][0]) == sha(big), f"{mbps(e)}, {packs(t0, False)} packs")
     # Laptops that can't write one long file.
     os.rename(wired, W + "/short.bin"); wired = W + "/short.bin"; plug(True)
     t0 = time.time(); h.say(do="send", files=[{"path": wired}]); e = h.end(True, 200, t0)

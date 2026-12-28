@@ -525,8 +525,8 @@ fn files_go_over_the_cable_and_survive_pulling_it() {
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(hash(&there), hash(&f));
-        if !pull {
-            assert!(if long { 2..3 } else { 20..30 }.contains(&packs.load(SeqCst)), "all of it by cable, in packs that grow: {}", packs.load(SeqCst));
+        if !pull || long {
+            assert!(pull || if long { 2..3 } else { 20..30 }.contains(&packs.load(SeqCst)), "all of it by cable, in packs that grow: {}", packs.load(SeqCst));
             let end = Instant::now() + Duration::from_secs(30);
             while !files_under(&dir_).is_empty() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(100));

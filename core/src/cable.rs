@@ -23,6 +23,8 @@ pub trait Shelf: Send + Sync {
     fn part(&self, _name: &str, _at: u64, _len: u64) -> io::Result<Vec<u8>> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    /// The cable is off. Leave nothing behind, half-arrived files least of all.
+    fn sweep(&self) {}
     /// Counts up while a `put` gets somewhere.
     fn moved(&self) -> u64 {
         0
@@ -56,15 +58,19 @@ impl Folder {
     /// Ready for use, without leftovers of an earlier run.
     pub fn open(dir: PathBuf) -> io::Result<Self> {
         std::fs::create_dir_all(&dir)?;
-        for e in std::fs::read_dir(&dir)?.flatten() {
+        let me = Self(dir);
+        me.sweep();
+        Ok(me)
+    }
+}
+impl Shelf for Folder {
+    fn sweep(&self) {
+        for e in std::fs::read_dir(&self.0).into_iter().flatten().flatten() {
             if e.file_name().to_string_lossy().starts_with(PREFIX) {
                 let _ = std::fs::remove_file(e.path());
             }
         }
-        Ok(Self(dir))
     }
-}
-impl Shelf for Folder {
     fn put(&self, name: &str, data: &[u8]) -> io::Result<()> {
         std::fs::write(self.0.join(name), data)
     }
