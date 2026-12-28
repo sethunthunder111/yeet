@@ -190,7 +190,12 @@ def sync():
 
 
     def field():
-        adb("am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact"); until(lambda: find("^First name$"), 45); time.sleep(2)
+        for n in range(3):
+            adb("am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact")
+            if until(lambda: find("^First name$"), 25): break
+            # The emulator's contacts app sometimes doesn't come up. That says nothing about Yeet.
+            print("    contacts didn't open, once more"); adb("am force-stop com.google.android.contacts"); time.sleep(2)
+        time.sleep(2)
         t = ui()
         for x in t.iter():
             if "EditText" in (x.get("class") or ""):

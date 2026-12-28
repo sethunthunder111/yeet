@@ -19,7 +19,7 @@ pub trait Shelf: Send + Sync {
     fn begin(&self, _name: &str, _total: u64) -> Option<io::Result<Box<dyn Long>>> {
         None
     }
-    /// A part of a file that may still be growing. Waits a while for it.
+    /// A part of a file that may still be growing. An error can mean: not there yet.
     fn part(&self, _name: &str, _at: u64, _len: u64) -> io::Result<Vec<u8>> {
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -81,16 +81,14 @@ impl Shelf for Folder {
             return Err(io::Error::other("pack too big"));
         }
         let mut f = std::fs::File::open(self.0.join(name))?;
-        for _ in 0..200 {
-            if f.metadata()?.len() >= at + len {
-                f.seek(io::SeekFrom::Start(at))?;
-                let mut b = vec![0; len as usize];
-                f.read_exact(&mut b)?;
-                return Ok(b);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+        let has = f.metadata()?.len();
+        if has < at + len {
+            return Err(io::Error::other(format!("only {} KB of it are there, not {}", has / 1000, (at + len) / 1000)));
         }
-        Err(io::Error::other("the rest of the pack never came"))
+        f.seek(io::SeekFrom::Start(at))?;
+        let mut b = vec![0; len as usize];
+        f.read_exact(&mut b)?;
+        Ok(b)
     }
     fn remove(&self, name: &str) {
         let _ = std::fs::remove_file(self.0.join(name));

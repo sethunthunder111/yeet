@@ -196,6 +196,8 @@ struct Inner {
     outgoing: Mutex<HashMap<OutKey, Arc<Outgoing>>>,
     incoming: Mutex<HashMap<OutKey, Arc<Incoming>>>,
     stopped: Mutex<HashMap<OutKey, String>>,
+    /// This phone doesn't show a file from the cable while it still grows. Why, for the log. Asked once, then known.
+    no_parts: Mutex<Option<String>>,
     /// Finished lately, in case our "done" got lost and the batch is offered again.
     received: Mutex<VecDeque<OutKey>>,
     owed: Mutex<VecDeque<Owed>>,
@@ -265,6 +267,7 @@ impl Engine {
             outgoing: Default::default(),
             incoming: Default::default(),
             stopped: Default::default(),
+            no_parts: Default::default(),
             received: Default::default(),
             owed: Default::default(),
             taken: Default::default(),
@@ -813,7 +816,7 @@ async fn receive_worker(i: Arc<Inner>, peer: DeviceId, inc: Arc<Incoming>) {
                     let attempt = inc.attempt.fetch_add(1, Relaxed) + 1;
                     let big = inc.prog.total > 8 * transfer::PIECE;
                     let streams = if big { STREAMS } else { 1 };
-                    let f = Frame { msg: Msg::Accept { id: inc.id.clone(), attempt, streams, packing: true, parts: !inc.no_parts.load(Relaxed) }, blob: inc.have() };
+                    let f = Frame { msg: Msg::Accept { id: inc.id.clone(), attempt, streams, packing: true, parts: i.no_parts.lock().unwrap().is_none() }, blob: inc.have() };
                     *inc.prog.touched.lock().unwrap() = Instant::now();
                     if s.tx.send(f).await.is_ok() {
                         asked_on = s.n;
@@ -1310,7 +1313,7 @@ impl Inner {
                 }
                 let (me, id, s) = (self.clone(), id.to_string(), s.clone());
                 tokio::spawn(async move {
-                    let (sh, nm) = (shelf.clone(), name.clone());
+                    let (sh, nm, i2) = (shelf.clone(), name.clone(), me.clone());
                     let r = tokio::task::spawn_blocking(move || {
                         let Some(inc) = inc.filter(|x| x.attempt.load(Relaxed) == attempt) else { return Ok(false) };
                         let k = proto::unhex(&key).ok_or_else(|| other("bad key"))?;
@@ -1337,14 +1340,17 @@ impl Inner {
                             sh.remove(&nm);
                         }
                         let r = got.and_then(|b| inc.unpack(&b));
-                        inc.took(took, t.elapsed(), sh.note());
+                        inc.took(took, t.elapsed(), sh.note() + &i2.no_parts.lock().unwrap().as_ref().map_or(String::new(), |w| format!(", {w}")));
                         if r.is_err() && inc.attempt.load(Relaxed) != attempt {
                             return Ok(false); // Cleared away for the next attempt while this was reading.
                         }
-                        if r.is_err() && part.is_some() && !inc.no_parts.swap(true, Relaxed) {
+                        if let (Err(e), Some(_)) = (&r, part) {
                             // The cable may be fine all the same. Short files will tell.
-                            inc.again.store(true, Relaxed);
-                            inc.prog.wake.notify_one();
+                            if !inc.no_parts.swap(true, Relaxed) {
+                                *i2.no_parts.lock().unwrap() = Some(format!("can't read long files while they grow: {e}, tried for {} ms", took.as_millis()));
+                                inc.again.store(true, Relaxed);
+                                inc.prog.wake.notify_one();
+                            }
                             return Ok(false);
                         }
                         r.map(|()| {
