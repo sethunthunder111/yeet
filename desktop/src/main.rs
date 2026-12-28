@@ -37,11 +37,13 @@ struct Settings {
     direct: bool,
     /// The kind of hotspot that worked last time.
     hot: String,
+    /// Name and password of our own hotspot. The same every time, so it stays one network to the phone.
+    spot: (String, String),
     muted: Vec<String>,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { folder: PathBuf::new(), clipboard: true, popups: true, startup: true, direct: true, hot: String::new(), muted: vec![] }
+        Self { folder: PathBuf::new(), clipboard: true, popups: true, startup: true, direct: true, hot: String::new(), spot: Default::default(), muted: vec![] }
     }
 }
 
@@ -426,7 +428,7 @@ fn one_hotspot(h: &AppHandle, s: &App, peer: &str, way: hotspot::Way, test: bool
         let had = moved(s);
         trail(s, &format!("starting a {}, laptop on {}", way.name(), net::describe()));
         let s2 = s.clone();
-        let spot = hotspot::start(way, move |l| trail(&s2, &l))?;
+        let spot = hotspot::start(way, s.settings().spot.0, s.settings().spot.1, &s.log.with_file_name("own-hotspot.json"), move |l| trail(&s2, &l))?;
         let (ssid, pass, five) = (spot.ssid.clone(), spot.pass.clone(), spot.five);
         if let Some(n) = &spot.note {
             trail(s, &format!("not asked for 5 GHz: {n}"));
@@ -1177,8 +1179,11 @@ fn main() {
             let (h9, s9) = (h.clone(), app.clone());
             std::thread::spawn(move || watch_usb(h9, s9));
             trail(&app, &format!("Yeet {} started, laptop on {}", env!("CARGO_PKG_VERSION"), net::describe()));
-            // One of ours, left on by a crash or a power cut.
-            std::thread::spawn(hotspot::tidy);
+            if app.settings().spot.1.is_empty() {
+                app.change(|x| x.spot = (format!("DIRECT-yt-Yeet-{}", hotspot::word(4)), hotspot::word(16)));
+            }
+            let (name, keep) = (app.settings().spot.0, app.log.with_file_name("own-hotspot.json"));
+            std::thread::spawn(move || hotspot::tidy(&name, &keep));
 
             let (h3, gate, live) = (h.clone(), app.clone(), app.clone());
             app.clip.watch(

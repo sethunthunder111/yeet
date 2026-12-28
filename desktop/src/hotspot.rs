@@ -24,7 +24,7 @@ impl Way {
     }
 }
 
-/// Name and password for the phone. Made fresh each time, sent over the encrypted link.
+/// Name and password for the phone. Made once per laptop, sent over the encrypted link.
 pub struct Spot {
     pub ssid: String,
     pub pass: String,
@@ -36,7 +36,7 @@ pub struct Spot {
     held: imp::Held,
 }
 
-fn word(n: usize) -> String {
+pub fn word(n: usize) -> String {
     let mut h = blake3::Hasher::new();
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     h.update(&t.to_le_bytes());
@@ -51,7 +51,7 @@ fn word(n: usize) -> String {
 #[cfg(windows)]
 mod imp {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::{path::{Path, PathBuf}, sync::{Arc, Mutex}};
     use windows::{
         core::HSTRING,
         Devices::WiFiDirect::*,
@@ -67,25 +67,24 @@ mod imp {
 
     /// What has to be put back or let go of afterwards.
     pub enum Held {
-        /// The owner's own hotspot name, password and band.
-        Mobile(Option<(String, String, TetheringWiFiBand)>),
+        /// Where the owner's own hotspot name, password and band are written down.
+        Mobile(PathBuf),
         /// The group lives as long as these.
         Direct { publisher: WiFiDirectAdvertisementPublisher, _listener: WiFiDirectConnectionListener, _joined: Arc<Mutex<Vec<WiFiDirectDevice>>> },
     }
 
-    pub fn start(way: Way, log: impl Fn(String) + Send + Sync + 'static) -> Result<Spot, String> {
+    pub fn start(way: Way, ssid: String, pass: String, keep: &Path, log: impl Fn(String) + Send + Sync + 'static) -> Result<Spot, String> {
         match way {
-            Way::Mobile => mobile(),
-            Way::Direct => direct(Arc::new(log)),
+            Way::Mobile => mobile(ssid, pass, keep),
+            Way::Direct => direct(ssid, pass, Arc::new(log)),
         }
     }
 
-    fn direct(log: Arc<dyn Fn(String) + Send + Sync>) -> Result<Spot, String> {
+    fn direct(ssid: String, pass: String, log: Arc<dyn Fn(String) + Send + Sync>) -> Result<Spot, String> {
         let w = |e: windows::core::Error| format!("Windows refused: {} ({:#x})", e.message(), e.code().0);
         if manager().and_then(|m| m.TetheringOperationalState().map_err(w)).is_ok_and(|s| s != TetheringOperationalState::Off) {
             return Err("the laptop's hotspot is already in use".into());
         }
-        let (ssid, pass) = (format!("DIRECT-yt-Yeet-{}", word(4)), word(16));
         let p = WiFiDirectAdvertisementPublisher::new().map_err(w)?;
         let a = p.Advertisement().map_err(w)?;
         a.SetIsAutonomousGroupOwnerEnabled(true).map_err(w)?;
@@ -154,7 +153,7 @@ mod imp {
         Ok(Spot { ssid, pass, five: false, note: None, held: Held::Direct { publisher: p, _listener: listener, _joined: joined } })
     }
 
-    fn mobile() -> Result<Spot, String> {
+    fn mobile(ssid: String, pass: String, keep: &Path) -> Result<Spot, String> {
         let m = manager()?;
         let w = |e: windows::core::Error| format!("Windows refused: {}", e.message());
         if m.TetheringOperationalState().map_err(w)? != TetheringOperationalState::Off {
@@ -162,9 +161,13 @@ mod imp {
             return Err("the laptop's hotspot is already in use".into());
         }
         let c = m.GetCurrentAccessPointConfiguration().map_err(w)?;
-        let before = (|| Ok::<_, windows::core::Error>((c.Ssid()?.to_string(), c.Passphrase()?.to_string(), c.Band()?)))().ok();
+        // Written down first, so a crash can't leave the owner's own hotspot with our name on it.
+        let own = (|| Ok::<_, windows::core::Error>((c.Ssid()?.to_string(), c.Passphrase()?.to_string(), c.Band()?.0)))().ok().filter(|b| b.0 != ssid);
+        if let Some(b) = &own {
+            let _ = yeet_core::identity::write_private(keep, serde_json::json!(b).to_string().as_bytes());
+        }
         let five = c.IsBandSupported(TetheringWiFiBand::FiveGigahertz).unwrap_or(false);
-        let mut s = Spot { ssid: format!("DIRECT-yt-Yeet-{}", word(4)), pass: word(16), five, note: None, held: Held::Mobile(before) };
+        let mut s = Spot { ssid, pass, five, note: None, held: Held::Mobile(keep.into()) };
         if five {
             match go(&m, &s) {
                 Ok(()) => return Ok(s),
@@ -206,47 +209,55 @@ mod imp {
         NetworkInformation::GetInternetConnectionProfile().and_then(|p| p.GetNetworkConnectivityLevel()).is_ok_and(|l| l == NetworkConnectivityLevel::InternetAccess)
     }
 
-    pub fn tidy() {
-        let Ok(m) = manager() else { return };
-        let ours = m.GetCurrentAccessPointConfiguration().and_then(|c| c.Ssid()).is_ok_and(|n| n.to_string().starts_with("DIRECT-yt-Yeet-"));
-        if ours {
-            let _ = m.StopTetheringAsync().and_then(|a| a.get());
+    /// Ours, left on by a crash or a power cut. One the owner switched on is never touched, whatever its name:
+    /// without the note there is nothing of ours to clean up.
+    pub fn tidy(ssid: &str, keep: &Path) {
+        if keep.exists() {
+            put_back(ssid, keep);
         }
     }
 
     /// Off again, with the owner's own hotspot name and password back in place.
     pub fn stop(s: &Spot) {
-        let before = match &s.held {
+        match &s.held {
             Held::Direct { publisher, .. } => {
                 let _ = publisher.Stop();
-                return;
             }
-            Held::Mobile(b) => b,
-        };
-        let Ok(m) = manager() else { return };
-        let _ = m.StopTetheringAsync().and_then(|a| a.get());
-        if let (Some((n, p, b)), Ok(c)) = (before, m.GetCurrentAccessPointConfiguration()) {
-            let _ = c.SetSsid(&HSTRING::from(n));
-            let _ = c.SetPassphrase(&HSTRING::from(p));
-            let _ = c.SetBand(*b);
-            let _ = m.ConfigureAccessPointAsync(&c).and_then(|a| a.get());
+            Held::Mobile(keep) => put_back(&s.ssid, keep),
         }
+    }
+
+    fn put_back(ssid: &str, keep: &Path) {
+        let Ok(m) = manager() else { return };
+        let Ok(c) = m.GetCurrentAccessPointConfiguration() else { return };
+        // The owner may have changed it meanwhile. Then it's theirs.
+        if c.Ssid().is_ok_and(|n| n.to_string() == ssid) {
+            let _ = m.StopTetheringAsync().and_then(|a| a.get());
+            let own = std::fs::read(keep).ok().and_then(|b| serde_json::from_slice::<(String, String, i32)>(&b).ok());
+            if let Some((n, p, b)) = own {
+                let _ = c.SetSsid(&HSTRING::from(n));
+                let _ = c.SetPassphrase(&HSTRING::from(p));
+                let _ = c.SetBand(TetheringWiFiBand(b));
+                let _ = m.ConfigureAccessPointAsync(&c).and_then(|a| a.get());
+            }
+        }
+        let _ = std::fs::remove_file(keep);
     }
 }
 
 #[cfg(not(windows))]
 mod imp {
     use super::*;
-    pub fn start(way: Way, _: impl Fn(String) + Send + Sync + 'static) -> Result<Spot, String> {
-        let _ = way;
-        let _ = Spot { ssid: word(4), pass: word(16), five: false, note: None };
+    use std::path::Path;
+    pub fn start(_: Way, ssid: String, pass: String, _: &Path, _: impl Fn(String) + Send + Sync + 'static) -> Result<Spot, String> {
+        let _ = Spot { ssid, pass, five: false, note: None };
         Err("only on Windows".into())
     }
     pub fn stop(_: &Spot) {}
     pub fn online() -> bool {
         true
     }
-    pub fn tidy() {}
+    pub fn tidy(_: &str, _: &Path) {}
 }
 
 pub use imp::{online, start, stop, tidy};

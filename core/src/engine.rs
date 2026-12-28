@@ -330,7 +330,7 @@ impl Engine {
     fn join(&self, code: String, host: Option<DeviceId>, addrs: Vec<SocketAddr>) {
         let until = Instant::now() + Duration::from_secs(40);
         *self.inner.joining.lock().unwrap() = Some(Joining { code, host, until });
-        self.rt().spawn(join_loop(self.inner.clone(), addrs));
+        self.rt().spawn(join_loop(self.inner.clone(), addrs, until));
     }
 
     pub fn unpair(&self, id: &str) {
@@ -497,7 +497,11 @@ impl Inner {
     fn take_try(&self) -> Option<String> {
         let mut w = self.pairing.lock().unwrap();
         let p = w.as_mut()?;
-        if p.tries == 0 || Instant::now() > p.until {
+        if p.tries == 0 {
+            // Someone is on the last try right now. If it fails, a new code follows, so this has to stay.
+            return None;
+        }
+        if Instant::now() > p.until {
             *w = None;
             return None;
         }
@@ -1253,18 +1257,19 @@ impl Inner {
         }
     }
 
-    async fn join_pairing(self: &Arc<Self>, mut s: Stream, host: DeviceId, reach: Option<SocketAddr>) -> io::Result<()> {
-        let code = {
+    async fn join_pairing(self: &Arc<Self>, mut s: Stream, host: DeviceId, reach: Option<SocketAddr>, attempt: Option<Instant>) -> io::Result<()> {
+        let (code, mine) = {
             let j = self.joining.lock().unwrap();
             match &*j {
-                Some(j) if Instant::now() < j.until && j.host.as_ref().is_none_or(|h| *h == host) => j.code.clone(),
+                // An older attempt must not spend a try of the next one.
+                Some(j) if Instant::now() < j.until && attempt.is_none_or(|a| a == j.until) && j.host.as_ref().is_none_or(|h| *h == host) => (j.code.clone(), j.until),
                 _ => return Err(other("not pairing")),
             }
         };
         let r = pairing::join(&mut s, &code, &self.id.id, &host, &self.my_name()).await;
         match r {
             Ok(name) => {
-                if self.joining.lock().unwrap().take().is_none() {
+                if self.joining.lock().unwrap().take_if(|j| j.until == mine).is_none() {
                     return Ok(()); // The other route got there first.
                 }
                 self.peers.add(&host, &name, reach.iter().map(|a| a.to_string()).collect())?;
@@ -1274,7 +1279,7 @@ impl Inner {
             }
             Err(e) => {
                 // A definite no ends it. A dropped connection may still work by another route.
-                if e.kind() == io::ErrorKind::PermissionDenied && self.joining.lock().unwrap().take().is_some() {
+                if e.kind() == io::ErrorKind::PermissionDenied && self.joining.lock().unwrap().take_if(|j| j.until == mine).is_some() {
                     self.emit(Event::PairFailed { why: e.to_string() });
                 }
                 Err(e)
@@ -1284,7 +1289,7 @@ impl Inner {
 }
 
 /// Look for the device that shows the code, by its addresses and by asking the network.
-async fn join_loop(i: Arc<Inner>, addrs: Vec<SocketAddr>) {
+async fn join_loop(i: Arc<Inner>, addrs: Vec<SocketAddr>, mine: Instant) {
     let udp = UdpSocket::bind("0.0.0.0:0").await.ok();
     if let Some(u) = &udp {
         let _ = u.set_broadcast(true);
@@ -1292,11 +1297,11 @@ async fn join_loop(i: Arc<Inner>, addrs: Vec<SocketAddr>) {
     let mut round = 0u32;
     loop {
         let (host, until) = match &*i.joining.lock().unwrap() {
-            Some(j) => (j.host.clone(), j.until),
-            None => return,
+            Some(j) if j.until == mine => (j.host.clone(), j.until),
+            _ => return,
         };
         if Instant::now() > until {
-            if i.joining.lock().unwrap().take().is_some() {
+            if i.joining.lock().unwrap().take_if(|j| j.until == mine).is_some() {
                 i.emit(Event::PairFailed { why: "couldn't find it. Are both on the same Wi-Fi?".into() });
             }
             return;
@@ -1328,14 +1333,14 @@ async fn join_loop(i: Arc<Inner>, addrs: Vec<SocketAddr>) {
             set.spawn(async move {
                 let (mut s, id) = i.dial(a, host.as_deref()).await?;
                 proto::write(&mut s, &Msg::PairJoin { v: proto::VERSION }.into()).await?;
-                i.join_pairing(s, id, Some(a)).await
+                i.join_pairing(s, id, Some(a), Some(mine)).await
             });
             if set.len() >= at_once {
                 let _ = set.join_next().await;
             }
         }
         while set.join_next().await.is_some() {
-            if i.joining.lock().unwrap().is_none() {
+            if i.joining.lock().unwrap().as_ref().is_none_or(|j| j.until != mine) {
                 return;
             }
         }
@@ -1362,7 +1367,7 @@ async fn accept_loop(i: Arc<Inner>, l: TcpListener) {
                 let f = tokio::time::timeout(Duration::from_secs(6), proto::read(&mut s, true)).await??;
                 match f.msg {
                     Msg::PairJoin { .. } if i.pairing_open() => i.host_pairing(s, id, None).await,
-                    Msg::PairInvite { .. } => i.join_pairing(s, id, None).await,
+                    Msg::PairInvite { .. } => i.join_pairing(s, id, None, None).await,
                     // Everything below needs a paired device.
                     _ if !i.peers.trusted(&id) => Err(other("stranger")),
                     Msg::Session { name, role, .. } => {
