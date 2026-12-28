@@ -154,6 +154,7 @@ object Link {
             "cable" -> Cable.begin(from, m.getString("test"))
             "cable_why" -> main.post { Cable.problem = m.optString("text").take(200).ifEmpty { null } }
             "took" -> Trail.add("laptop: ${m.optString("text").take(120)}")
+            "cable_check" -> m.optJSONArray("names")?.let { a -> Cable.check((0 until minOf(a.length(), 5)).map { a.optString(it) }) }
             "cable_off" -> Cable.end(from)
             "direct_off" -> main.post { Direct.leave() }
             "ring" -> Ringer.set(m.optBoolean("on"))
@@ -188,10 +189,10 @@ object Link {
                 Trail.add("${t.bytes / 1000} of ${t.total / 1000} KB, ${(t.bytes - b) / gone} KB/s, signal ${Net.signal()}${if (net.isEmpty()) "" else ", $net"}")
             }
         } else noted.remove(key)
-        if (t.state == "moving" && begun.add(key)) { Trail.add("${if (t.sending) "sending" else "getting"} ${t.files} files, ${size(t.total)}, over ${Net.brief()}, phone on ${Net.full()}"); tellNet() }
+        if (t.state == "moving" && begun.add(key)) { Trail.add("${if (t.sending) "sending" else "getting"} ${t.files} files, ${size(t.total)}, over ${Net.brief(t.total)}, phone on ${Net.full()}"); tellNet() }
         if (!t.live && begun.remove(key)) {
             val how = when (t.state) { "stopped" -> "stopped ${t.error ?: "on this phone"}"; "failed" -> "failed: ${t.error}"; else -> t.state }
-            Trail.add("${if (t.sending) "sent" else "got"} ${size(t.bytes)} of ${size(t.total)} in ${t.ms / 1000} s (${size(t.bytes * 1000 / t.ms.coerceAtLeast(1))}/s), $how, at the end over ${Net.brief()}${if (net.isEmpty()) "" else ", $net"}")
+            Trail.add("${if (t.sending) "sent" else "got"} ${size(t.bytes)} of ${size(t.total)} in ${t.ms / 1000} s (${size(t.bytes * 1000 / t.ms.coerceAtLeast(1))}/s), $how, at the end over ${Net.brief(t.total)}${if (net.isEmpty()) "" else ", $net"}")
         }
         if (t.state == "done" && !t.sending) LinkService.instance?.arrived(t)
     }

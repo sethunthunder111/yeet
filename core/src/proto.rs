@@ -53,11 +53,38 @@ pub enum Msg {
     Unpair,
     Offer { id: String, tag: String, files: Vec<FileMeta> },
     /// The blob is a bitmap of the pieces the receiver already has.
-    Accept { id: String, attempt: u32, streams: u32 },
+    Accept {
+        id: String,
+        attempt: u32,
+        streams: u32,
+        /// This side understands `Packing`.
+        #[serde(default)]
+        packing: bool,
+        /// And packs that are parts of one long file.
+        #[serde(default)]
+        parts: bool,
+    },
+    /// The next pack is on its way into the folder. Without this a slow cable looks like a dead one.
+    Packing { id: String, attempt: u32 },
     /// A sealed pack lies in the cable folder. `key` belongs to this batch and attempt alone.
-    Pack { id: String, attempt: u32, n: u32, name: String, key: String },
+    Pack {
+        id: String,
+        attempt: u32,
+        n: u32,
+        name: String,
+        key: String,
+        /// This pack is a part of a long file that's still being written: where it starts, how long it is,
+        /// and how many packs the whole file has.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<(u64, u64, u32)>,
+    },
     /// Taken. There's room for another.
-    PackOk { id: String, attempt: u32 },
+    PackOk {
+        id: String,
+        attempt: u32,
+        #[serde(default)]
+        name: String,
+    },
     Done { id: String },
     Stop { id: String, why: String },
     /// Clipboard, notifications and the rest. The engine only carries these.

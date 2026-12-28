@@ -10,9 +10,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use yeet_core::{Config, Engine, Event, Role, Source};
+use yeet_core::cable::Long;
+use yeet_core::{Config, Engine, Event, Role, Source, TransferInfo};
 
-static PORT: AtomicU16 = AtomicU16::new(41000);
+static PORT: AtomicU16 = AtomicU16::new(21000);
 
 struct Dev {
     e: Option<Engine>,
@@ -425,6 +426,31 @@ struct Usb {
     up: Arc<AtomicBool>,
     packs: Arc<AtomicU64>,
     phone: bool,
+    /// Bytes per second going in from the laptop. 0: at once.
+    rate: u64,
+    long: bool,
+    moved: AtomicU64,
+}
+struct Growing(fs::File, Arc<AtomicBool>, u64, u64);
+impl Long for Growing {
+    fn write(&mut self, d: &[u8]) -> std::io::Result<()> {
+        assert!(!d.windows(20).any(|w| w == [7u8; 20]));
+        for c in d.chunks(16384) {
+            if !self.1.load(SeqCst) {
+                return Err(std::io::Error::other("unplugged"));
+            }
+            if self.2 > 0 {
+                std::thread::sleep(Duration::from_secs_f64(c.len() as f64 / self.2 as f64));
+            }
+            std::io::Write::write_all(&mut self.0, c)?;
+            self.3 -= c.len() as u64;
+        }
+        Ok(())
+    }
+    fn end(self: Box<Self>) -> std::io::Result<()> {
+        assert_eq!(self.3, 0, "the length told beforehand was wrong");
+        Ok(())
+    }
 }
 impl yeet_core::cable::Shelf for Usb {
     fn put(&self, n: &str, d: &[u8]) -> std::io::Result<()> {
@@ -432,10 +458,28 @@ impl yeet_core::cable::Shelf for Usb {
             return Err(std::io::Error::other("unplugged"));
         }
         std::thread::sleep(Duration::from_millis(30));
+        for c in d.chunks(16384).filter(|_| !self.phone && self.rate > 0) {
+            std::thread::sleep(Duration::from_secs_f64(c.len() as f64 / self.rate as f64));
+            self.moved.fetch_add(c.len() as u64, SeqCst);
+        }
         // What lies in the folder must not be readable as it is.
         assert!(!d.windows(20).any(|w| w == [7u8; 20]));
         self.packs.fetch_add(1, SeqCst);
         fs::write(self.dir.join(n), d)
+    }
+    fn begin(&self, n: &str, total: u64) -> Option<std::io::Result<Box<dyn Long>>> {
+        if self.phone || !self.long {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        self.packs.fetch_add(1, SeqCst);
+        // Android makes the file as long as it will be before anything is in it.
+        let f = fs::File::create(self.dir.join(n)).unwrap();
+        f.set_len(total).unwrap();
+        Some(Ok(Box::new(Growing(f, self.up.clone(), self.rate, total))))
+    }
+    fn moved(&self) -> u64 {
+        self.moved.load(SeqCst)
     }
     fn get(&self, n: &str) -> std::io::Result<Vec<u8>> {
         if !self.phone && !self.up.load(SeqCst) {
@@ -452,19 +496,24 @@ impl yeet_core::cable::Shelf for Usb {
 
 #[test]
 fn files_go_over_the_cable_and_survive_pulling_it() {
-    for (from_phone, pull) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (from_phone, pull, long) in [(false, false, false), (true, false, false), (false, true, false), (true, true, false), (false, false, true), (false, true, true)] {
         let (l, p) = paired_via(None);
         let (dir_, up, packs) = (dir("usb"), Arc::new(AtomicBool::new(true)), Arc::new(AtomicU64::new(0)));
-        let side = |phone| Arc::new(Usb { dir: dir_.clone(), up: up.clone(), packs: packs.clone(), phone });
+        let side = |phone| Arc::new(Usb { dir: dir_.clone(), up: up.clone(), packs: packs.clone(), phone, rate: 0, long, moved: Default::default() });
         l.e().set_cable(p.e().id(), side(false));
-        p.e().set_cable(l.e().id(), side(true));
+        if long {
+            // The real thing on the phone's side.
+            p.e().set_cable(l.e().id(), Arc::new(yeet_core::cable::Folder::open(dir_.clone()).unwrap()));
+        } else {
+            p.e().set_cable(l.e().id(), side(true));
+        }
         let f = dir("src").join("film.bin");
         fs::write(&f, vec![7u8; (300 << 20) + 12345]).unwrap();
         let (a, b) = if from_phone { (&p, &l) } else { (&l, &p) };
         a.e().send_files(b.e().id(), vec![Source::Path(f.clone())], "files");
         if pull {
             b.wait(20, "a third", |e, _| matches!(e, Event::Transfer(t) if t.bytes > t.total / 3).then_some(()));
-            assert!(packs.load(SeqCst) > 5);
+            assert!(long || packs.load(SeqCst) > 5);
             up.store(false, SeqCst);
             // The laptop notices, and its app tells the phone's.
             l.wait(30, "route lost", |e, _| matches!(e, Event::RouteLost { .. }).then_some(()));
@@ -477,7 +526,7 @@ fn files_go_over_the_cable_and_survive_pulling_it() {
         }
         assert_eq!(hash(&there), hash(&f));
         if !pull {
-            assert_eq!(packs.load(SeqCst), 19, "all of it by cable");
+            assert!(if long { 2..3 } else { 20..30 }.contains(&packs.load(SeqCst)), "all of it by cable, in packs that grow: {}", packs.load(SeqCst));
             let end = Instant::now() + Duration::from_secs(30);
             while !files_under(&dir_).is_empty() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(100));
@@ -485,6 +534,43 @@ fn files_go_over_the_cable_and_survive_pulling_it() {
             assert!(files_under(&dir_).is_empty(), "packs left behind");
         }
     }
+}
+
+/// Some phones take files over USB very slowly. That's still a working cable.
+fn slow_cable(long: bool, broken: bool) -> TransferInfo {
+    let (l, p) = paired_via(None);
+    let (dir_, packs) = (dir("usb"), Arc::new(AtomicU64::new(0)));
+    let side = |phone| Arc::new(Usb { dir: dir_.clone(), up: Arc::new(true.into()), packs: packs.clone(), phone, rate: if broken { 0 } else { 70_000 }, long, moved: Default::default() });
+    l.e().set_cable(p.e().id(), side(false));
+    if long && !broken {
+        p.e().set_cable(l.e().id(), Arc::new(yeet_core::cable::Folder::open(dir_.clone()).unwrap()));
+    } else {
+        p.e().set_cable(l.e().id(), side(true)); // Can't read parts.
+    }
+    let f = dir("src").join("film.bin");
+    fs::write(&f, vec![7u8; (3 << 20) + 5]).unwrap();
+    l.e().send_files(p.e().id(), vec![Source::Path(f.clone())], "files");
+    let t = p.wait(70, "the file", |e, _| match e {
+        Event::RouteLost { .. } => panic!("gave up on a cable that works"),
+        Event::Transfer(t) if t.state == "done" => Some(t.clone()),
+        _ => None,
+    });
+    assert_eq!(hash(Path::new(&t.paths[0])), hash(&f));
+    assert!(t.net.starts_with("by cable"), "it went another way");
+    println!("{}", t.net);
+    t
+}
+#[test]
+fn a_slow_cable_is_not_a_dead_one() {
+    slow_cable(false, false);
+}
+#[test]
+fn nor_when_it_is_one_long_file() {
+    slow_cable(true, false);
+}
+#[test]
+fn a_phone_that_cannot_read_a_growing_file_gets_short_ones() {
+    slow_cable(true, true);
 }
 
 /// Bad Wi-Fi: little gets through, and answers are slow because the line is full of file data.

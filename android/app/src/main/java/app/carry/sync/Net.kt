@@ -19,7 +19,8 @@ object Net {
     fun band(mhz: Int) = when { mhz <= 0 -> "unknown band"; mhz < 3000 -> "2.4 GHz"; mhz < 5925 -> "5 GHz"; else -> "6 GHz" }
 
     @Suppress("DEPRECATION")
-    fun brief() = if (Cable.on) "the cable" else if (Direct.on) "the hotspot" else if (onWifi()) "Wi-Fi ${band(wm.connectionInfo.frequency)}" else "no Wi-Fi"
+    /** Small things don't bother with the cable. The same number as in the core's cable.rs. */
+    fun brief(bytes: Long = 0) = if (Cable.on && bytes > 200_000) "the cable" else if (Direct.on) "the hotspot" else if (onWifi()) "Wi-Fi ${band(wm.connectionInfo.frequency)}" else "no Wi-Fi"
 
     @Suppress("DEPRECATION")
     fun full(): String {

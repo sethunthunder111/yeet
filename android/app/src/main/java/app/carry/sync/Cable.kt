@@ -61,6 +61,33 @@ object Cable {
         Link.tell(obj("k" to "cable_ok"))
     }
 
+    /** The laptop timed writing these. Time reading them and our own storage, and leave nothing behind. */
+    fun check(names: List<String>) = Thread {
+        val d = dir() ?: return@Thread
+        val said = mutableListOf<String>()
+        val b = ByteArray(1 shl 20)
+        for (n in names.filter { Regex("pack-[0-9a-f]{16}").matches(it) }) {
+            val f = File(d, n)
+            val t = System.currentTimeMillis()
+            var got = 0L
+            runCatching { f.inputStream().use { while (true) { val r = it.read(b); if (r < 0) break; got += r } } }
+            val ms = System.currentTimeMillis() - t
+            f.delete()
+            said += "read ${got shr 20} MB in $ms ms"
+        }
+        val f = File(d, "speed-test")
+        val t = System.currentTimeMillis()
+        val ok = runCatching {
+            java.io.FileOutputStream(f).use { o -> repeat(64) { o.write(b) }; o.fd.sync() }
+        }.isSuccess
+        val ms = System.currentTimeMillis() - t
+        f.delete()
+        said += if (ok) "wrote 64 MB to its own storage in $ms ms" else "couldn't write to its own storage"
+        val s = "check, cable: ${said.joinToString()}, ${d.usableSpace shr 20} MB free"
+        Trail.add(s)
+        Link.work.post { Link.tell(obj("k" to "said", "text" to s)) }
+    }.start()
+
     fun lost(why: String) { no(why) }
 
     private fun no(why: String) {

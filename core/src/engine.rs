@@ -537,7 +537,8 @@ impl Inner {
     }
     fn cable(&self, peer: &str, total: u64) -> Option<Arc<dyn Shelf>> {
         match self.fast.lock().unwrap().get(peer) {
-            Some(Way::Cable(s)) if total > 8 * transfer::PIECE => Some(s.clone()),
+            // Anything a person would notice waiting for. Tiny things are there sooner over the network.
+            Some(Way::Cable(s)) if total > cable::WORTH => Some(s.clone()),
             _ => None,
         }
     }
@@ -642,7 +643,7 @@ impl Inner {
 
     fn report_in(&self, peer: &str, i: &Incoming, state: &'static str, rate: u64, error: Option<String>, paths: Vec<PathBuf>) {
         self.emit(Event::Transfer(TransferInfo {
-            net: String::new(),
+            net: i.prog.net.lock().unwrap().clone(),
             id: i.id.clone(),
             peer: peer.into(),
             tag: i.tag.clone(),
@@ -793,8 +794,9 @@ async fn receive_worker(i: Arc<Inner>, peer: DeviceId, inc: Arc<Incoming>) {
                 let fast = cable || matches!(i.fast.lock().unwrap().get(&peer), Some(Way::Dial(_) | Way::Wait));
                 let slow = Duration::from_secs(if fast && !cable { 6 } else { 15 });
                 let dry = !cable && inc.live.load(Relaxed) == 0 && quiet > Duration::from_millis(if fast { 4500 } else { 1500 });
-                if asked_on != s.n || asked_way != way || dry || quiet > slow {
-                    if asked_on == s.n && asked_way == way && fast && inc.attempt.load(Relaxed) > 0 {
+                let again = inc.again.swap(false, Relaxed);
+                if asked_on != s.n || asked_way != way || dry || quiet > slow || again {
+                    if !again && asked_on == s.n && asked_way == way && fast && inc.attempt.load(Relaxed) > 0 {
                         // It had its chance. The normal link still works.
                         i.lose_fast(&peer);
                     }
@@ -811,7 +813,7 @@ async fn receive_worker(i: Arc<Inner>, peer: DeviceId, inc: Arc<Incoming>) {
                     let attempt = inc.attempt.fetch_add(1, Relaxed) + 1;
                     let big = inc.prog.total > 8 * transfer::PIECE;
                     let streams = if big { STREAMS } else { 1 };
-                    let f = Frame { msg: Msg::Accept { id: inc.id.clone(), attempt, streams }, blob: inc.have() };
+                    let f = Frame { msg: Msg::Accept { id: inc.id.clone(), attempt, streams, packing: true, parts: !inc.no_parts.load(Relaxed) }, blob: inc.have() };
                     *inc.prog.touched.lock().unwrap() = Instant::now();
                     if s.tx.send(f).await.is_ok() {
                         asked_on = s.n;
@@ -836,6 +838,10 @@ async fn receive_worker(i: Arc<Inner>, peer: DeviceId, inc: Arc<Incoming>) {
     };
     i.incoming.lock().unwrap().remove(&key);
     i.stopped.lock().unwrap().remove(&key);
+    if let Some(sh) = i.cable(&peer, u64::MAX) {
+        // Long files that stopped halfway.
+        inc.long.lock().unwrap().keys().for_each(|n| sh.remove(n));
+    }
     if end.0 != "done" {
         let me = inc.clone();
         let _ = tokio::task::spawn_blocking(move || me.clean_up()).await;
@@ -867,9 +873,10 @@ fn open_streams(i: &Arc<Inner>, peer: &str, addr: SocketAddr, transfer: &str, at
     }
 }
 
-/// Send by cable: a pack at a time, two in the folder at most.
-async fn leave_packs(i: Arc<Inner>, peer: DeviceId, o: Arc<Outgoing>, shelf: Arc<dyn Shelf>, attempt: u32) {
-    let room = Arc::new(Semaphore::new(2));
+/// Send by cable: packs lie in the folder until the other side has taken them. A few at a time, so that
+/// it always has the next one while it says it's done with the last. That answer comes over a slow network.
+async fn leave_packs(i: Arc<Inner>, peer: DeviceId, o: Arc<Outgoing>, shelf: Arc<dyn Shelf>, attempt: u32, packing: bool, parts: bool) {
+    let room = Arc::new(Semaphore::new(3));
     {
         let mut r = o.room.lock().unwrap();
         if r.0 >= attempt {
@@ -877,10 +884,30 @@ async fn leave_packs(i: Arc<Inner>, peer: DeviceId, o: Arc<Outgoing>, shelf: Arc
         }
         *r = (attempt, room.clone());
     }
+    // Packs of an attempt that was given up.
+    clear_packs(&o, &*shelf, |a| a < attempt);
+    if parts {
+        let (i2, p2, o2, s2, room) = (i.clone(), peer.clone(), o.clone(), shelf.clone(), room.clone());
+        match tokio::task::spawn_blocking(move || long_files(&i2, &p2, &o2, &*s2, attempt, &room)).await {
+            // Can't be done from this side. On with short ones.
+            Ok(Ok(false)) => {}
+            Ok(Ok(true)) => return,
+            _ => {
+                if o.wants(attempt) && o.failed.lock().unwrap().is_none() {
+                    i.lose_fast(&peer);
+                }
+                return;
+            }
+        }
+    }
     let key = random::<32>();
-    let mut left = VecDeque::new();
+    // A small first pack: something arrives soon, however slow the phone takes it.
+    let mut most = 2;
+    let (mut full, mut making, mut putting, mut packs) = (Duration::ZERO, Duration::ZERO, Duration::ZERO, 0);
     for n in 0u32.. {
-        match tokio::time::timeout(Duration::from_secs(20), room.acquire()).await {
+        let t = Instant::now();
+        // The other side answers over the network, and that can be the slow part.
+        match tokio::time::timeout(Duration::from_secs(40), room.acquire()).await {
             Ok(Ok(p)) => p.forget(),
             _ => {
                 if o.room.lock().unwrap().0 == attempt && !o.prog.finished.load(Relaxed) && i.outgoing.lock().unwrap().contains_key(&(peer.clone(), o.id.clone())) {
@@ -889,26 +916,49 @@ async fn leave_packs(i: Arc<Inner>, peer: DeviceId, o: Arc<Outgoing>, shelf: Arc
                 break;
             }
         }
-        let name = cable::new_name();
-        let (o2, sh, nm) = (o.clone(), shelf.clone(), name.clone());
+        full += t.elapsed();
+        let (o2, sh) = (o.clone(), shelf.clone());
         let r = tokio::task::spawn_blocking(move || {
-            let b = o2.pack(attempt)?;
+            let t = Instant::now();
+            let b = o2.pack(attempt, most)?;
             if b.is_empty() {
                 return Ok(None);
             }
             let len = b.len();
-            sh.put(&nm, &cable::seal(&key, n, b)?).map_err(|e| {
-                sh.remove(&nm);
-                e
-            })?;
-            Ok::<_, io::Error>(Some(len))
+            let sealed = cable::seal(&key, n, b)?;
+            let made = t.elapsed();
+            let name = cable::new_name();
+            o2.left.lock().unwrap().push((attempt, name.clone()));
+            let t = Instant::now();
+            sh.put(&name, &sealed)?;
+            Ok::<_, io::Error>(Some((name, len, made, t.elapsed())))
         });
-        match r.await.map_err(io::Error::other).and_then(|x| x) {
-            Ok(Some(len)) => {
-                left.push_back(name.clone());
+        tokio::pin!(r);
+        let mut was = shelf.moved();
+        let r = loop {
+            match tokio::time::timeout(Duration::from_secs(2), &mut r).await {
+                Ok(r) => break r,
+                // Slow, but getting somewhere. The other side can't see that by itself.
+                Err(_) => {
+                    let now = shelf.moved();
+                    if packing && now != was {
+                        i.post(&peer, Msg::Packing { id: o.id.clone(), attempt }.into());
+                    }
+                    was = now;
+                }
+            }
+        };
+        match r.map_err(io::Error::other).and_then(|x| x) {
+            Ok(Some((name, len, a, b))) => {
+                // Big packs waste less time between them, but nothing shows while one is on its way.
+                most = if b < Duration::from_millis(700) { most * 2 } else if b > Duration::from_secs(3) { most / 2 } else { most }.clamp(1, cable::PACK);
+                making += a;
+                putting += b;
+                packs += 1;
+                *o.prog.net.lock().unwrap() = format!("by cable: {packs} packs, {} ms making them, {} ms putting them, {} ms waiting for the other side{}", making.as_millis(), putting.as_millis(), full.as_millis(), shelf.note());
                 // A pack's headers are 40 bytes a piece. Close enough, and the receiver's count is what decides.
                 o.packed(len - 40 * len.div_ceil(transfer::PIECE as usize + 40));
-                if !i.post(&peer, Msg::Pack { id: o.id.clone(), attempt, n, name, key: hex(&key) }.into()) {
+                if !i.post(&peer, Msg::Pack { id: o.id.clone(), attempt, n, name, key: hex(&key), part: None }.into()) {
                     break;
                 }
             }
@@ -920,15 +970,107 @@ async fn leave_packs(i: Arc<Inner>, peer: DeviceId, o: Arc<Outgoing>, shelf: Arc
                 break;
             }
         }
-        while left.len() > 3 {
-            shelf.remove(&left.pop_front().unwrap());
-        }
     }
     // Whatever wasn't picked up, once it's clear nobody will.
-    tokio::time::sleep(Duration::from_secs(20)).await;
-    for n in left {
-        shelf.remove(&n);
+    for _ in 0..100 {
+        if o.left.lock().unwrap().iter().all(|l| l.0 != attempt) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    clear_packs(&o, &*shelf, |a| a == attempt);
+}
+
+/// Laptop to phone: long files with many packs in each, read over there while they're still growing.
+/// False: this side has no way to do that.
+fn long_files(i: &Arc<Inner>, peer: &str, o: &Arc<Outgoing>, shelf: &dyn Shelf, attempt: u32, room: &Semaphore) -> io::Result<bool> {
+    // Not confirmed yet, at most. Plenty, since the answers come over a slow network.
+    room.add_permits(13);
+    let key = random::<32>();
+    let mut n = 0u32;
+    let (mut starting, mut writing, mut ending, mut waiting) = (Duration::ZERO, Duration::ZERO, Duration::ZERO, Duration::ZERO);
+    let (mut files, mut bytes) = (0, 0u64);
+    loop {
+        let (packs, total) = o.portion(attempt);
+        if packs.is_empty() {
+            return Ok(true);
+        }
+        let name = cable::new_name();
+        let t = Instant::now();
+        let mut f = match shelf.begin(&name, total) {
+            None => {
+                o.put_back(attempt, packs);
+                return Ok(false);
+            }
+            Some(f) => f?,
+        };
+        starting += t.elapsed();
+        files += 1;
+        let (mut at, of) = (0u64, packs.len() as u32);
+        // Read and seal ahead, so the cable never waits for the disk.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(2);
+        let (o2, first) = (o.clone(), n);
+        std::thread::spawn(move || {
+            for (k, p) in packs.iter().enumerate() {
+                let r = o2.read_pack(p).and_then(|b| cable::seal(&key, first + k as u32, b));
+                if tx.send(r).is_err() {
+                    return;
+                }
+            }
+        });
+        for b in rx {
+            let b = b?;
+            let t = Instant::now();
+            let mut beat = Instant::now();
+            loop {
+                if !o.wants(attempt) || !i.outgoing.lock().unwrap().contains_key(&(peer.to_string(), o.id.clone())) {
+                    return Ok(true); // Dropping the file gives it up.
+                }
+                if let Ok(p) = room.try_acquire() {
+                    p.forget();
+                    break;
+                }
+                if t.elapsed() > Duration::from_secs(40) {
+                    return Err(other("no answer over the cable"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            waiting += t.elapsed();
+            let t = Instant::now();
+            for c in b.chunks(256 << 10) {
+                f.write(c)?;
+                if beat.elapsed() > Duration::from_secs(2) {
+                    beat = Instant::now();
+                    i.post(peer, Msg::Packing { id: o.id.clone(), attempt }.into());
+                }
+            }
+            writing += t.elapsed();
+            let len = b.len() as u64;
+            bytes += len;
+            o.packed(b.len() - cable::SEAL - 40 * (b.len() - cable::SEAL).div_ceil(transfer::PIECE as usize + 40));
+            *o.prog.net.lock().unwrap() = format!(
+                "by cable: {files} long files, {} KB: {} ms starting them, {} ms writing, {} ms ending them, {} ms waiting for the other side{}",
+                bytes / 1000, starting.as_millis(), writing.as_millis(), ending.as_millis(), waiting.as_millis(), shelf.note()
+            );
+            if !i.post(peer, Msg::Pack { id: o.id.clone(), attempt, n, name: name.clone(), key: hex(&key), part: Some((at, len, of)) }.into()) {
+                return Ok(true); // The other side asks again once it's back.
+            }
+            n += 1;
+            at += len;
+        }
+        let t = Instant::now();
+        f.end()?;
+        ending += t.elapsed();
+    }
+}
+
+fn clear_packs(o: &Outgoing, shelf: &dyn Shelf, which: impl Fn(u32) -> bool) {
+    o.left.lock().unwrap().retain(|(a, name)| {
+        if which(*a) {
+            shelf.remove(name);
+        }
+        !which(*a)
+    });
 }
 
 async fn run_stream(i: &Arc<Inner>, peer: &str, st: Stream, transfer: &str, attempt: u32) -> io::Result<()> {
@@ -1141,13 +1283,13 @@ impl Inner {
                     }
                 }
             }
-            Msg::Accept { id: tid, attempt, streams } => {
+            Msg::Accept { id: tid, attempt, streams, packing, parts } => {
                 let o = self.outgoing.lock().unwrap().get(&(id.to_string(), tid.clone())).cloned();
                 match o {
                     Some(o) => {
                         o.accepted(attempt, &f.blob);
                         if let Some(shelf) = self.cable(id, o.prog.total) {
-                            tokio::spawn(leave_packs(self.clone(), id.to_string(), o, shelf, attempt));
+                            tokio::spawn(leave_packs(self.clone(), id.to_string(), o, shelf, attempt, packing, parts));
                         } else if let Some(a) = self.dials(id, s) {
                             open_streams(self, id, a, &tid, attempt, streams);
                         }
@@ -1157,7 +1299,7 @@ impl Inner {
                     }
                 }
             }
-            Msg::Pack { id: tid, attempt, n, name, key } => {
+            Msg::Pack { id: tid, attempt, n, name, key, part } => {
                 let inc = self.incoming.lock().unwrap().get(&(id.to_string(), tid.clone())).cloned();
                 let shelf = match self.fast.lock().unwrap().get(id) {
                     Some(Way::Cable(s)) => s.clone(),
@@ -1170,28 +1312,72 @@ impl Inner {
                 tokio::spawn(async move {
                     let (sh, nm) = (shelf.clone(), name.clone());
                     let r = tokio::task::spawn_blocking(move || {
-                        let Some(inc) = inc.filter(|x| x.attempt.load(Relaxed) == attempt) else { return Ok(None) };
+                        let Some(inc) = inc.filter(|x| x.attempt.load(Relaxed) == attempt) else { return Ok(false) };
                         let k = proto::unhex(&key).ok_or_else(|| other("bad key"))?;
-                        let sealed = sh.get(&nm)?;
-                        // Free the space before writing the same bytes again.
-                        sh.remove(&nm);
-                        inc.unpack(&cable::unseal(&k, n, sealed)?).map(|_| Some(inc.clone()))
-                    });
-                    let r = r.await.map_err(io::Error::other).and_then(|x| x);
-                    shelf.remove(&name);
-                    match r {
-                        Ok(x) => {
-                            if let Some(inc) = x {
-                                inc.prog.wake.notify_one();
+                        let t = Instant::now();
+                        let open = |b| cable::unseal(&k, n, b);
+                        let got = match part {
+                            None => sh.get(&nm).and_then(open),
+                            Some((at, len, _)) => {
+                                inc.long.lock().unwrap().entry(nm.clone()).or_insert(0);
+                                // The size can be right before the bytes are.
+                                loop {
+                                    let r = sh.part(&nm, at, len).and_then(open);
+                                    if !matches!(&r, Err(e) if e.kind() != std::io::ErrorKind::Unsupported) || t.elapsed() > Duration::from_secs(12) || inc.attempt.load(Relaxed) != attempt {
+                                        break r;
+                                    }
+                                    std::thread::sleep(Duration::from_millis(60));
+                                }
                             }
-                            let _ = s.tx.send(Msg::PackOk { id: tid, attempt }.into()).await;
+                        };
+                        let took = t.elapsed();
+                        let t = Instant::now();
+                        // Free the space before writing the same bytes again. A long file, when all of it is read.
+                        if part.is_none_or(|p| inc.done_with(&nm) >= p.2) {
+                            sh.remove(&nm);
                         }
+                        let r = got.and_then(|b| inc.unpack(&b));
+                        inc.took(took, t.elapsed(), sh.note());
+                        if r.is_err() && inc.attempt.load(Relaxed) != attempt {
+                            return Ok(false); // Cleared away for the next attempt while this was reading.
+                        }
+                        if r.is_err() && part.is_some() && !inc.no_parts.swap(true, Relaxed) {
+                            // The cable may be fine all the same. Short files will tell.
+                            inc.again.store(true, Relaxed);
+                            inc.prog.wake.notify_one();
+                            return Ok(false);
+                        }
+                        r.map(|()| {
+                            inc.prog.wake.notify_one();
+                            true
+                        })
+                    });
+                    match r.await.map_err(io::Error::other).and_then(|x| x) {
+                        Ok(true) => {
+                            let _ = s.tx.send(Msg::PackOk { id: tid, attempt, name }.into()).await;
+                        }
+                        Ok(false) => {}
                         Err(_) => me.lose_fast(&id),
                     }
                 });
             }
-            Msg::PackOk { id: tid, attempt } => {
+            Msg::Packing { id: tid, attempt } => {
+                let inc = self.incoming.lock().unwrap().get(&(id.to_string(), tid)).cloned();
+                if let Some(x) = inc.filter(|x| x.attempt.load(Relaxed) == attempt) {
+                    x.alive();
+                }
+            }
+            Msg::PackOk { id: tid, attempt, name } => {
+                let shelf = self.fast.lock().unwrap().get(id).and_then(|w| if let Way::Cable(s) = w { Some(s.clone()) } else { None });
                 if let Some(o) = self.outgoing.lock().unwrap().get(&(id.to_string(), tid)) {
+                    let mine = {
+                        let mut l = o.left.lock().unwrap();
+                        let at = l.iter().position(|x| x.0 == attempt && x.1 == name);
+                        at.map(|at| l.remove(at)).is_some()
+                    };
+                    if let (true, Some(s)) = (mine, shelf) {
+                        s.remove(&name);
+                    }
                     let r = o.room.lock().unwrap();
                     if r.0 == attempt {
                         r.1.add_permits(1);

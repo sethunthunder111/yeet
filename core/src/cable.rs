@@ -14,9 +14,37 @@ pub trait Shelf: Send + Sync {
     fn get(&self, name: &str) -> io::Result<Vec<u8>>;
     /// The phone tidies up. For the laptop this does nothing.
     fn remove(&self, _name: &str) {}
+    /// One long file, written bit by bit. None: this side can't. A phone may take one long file at full speed
+    /// and still need seconds for every new one, so this is far better than many short ones.
+    fn begin(&self, _name: &str, _total: u64) -> Option<io::Result<Box<dyn Long>>> {
+        None
+    }
+    /// A part of a file that may still be growing. Waits a while for it.
+    fn part(&self, _name: &str, _at: u64, _len: u64) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Counts up while a `put` gets somewhere.
+    fn moved(&self) -> u64 {
+        0
+    }
+    /// Where the time went, for the log.
+    fn note(&self) -> String {
+        String::new()
+    }
 }
 
-/// Pieces per pack.
+/// A long file being written. Dropped before `end`: given up.
+pub trait Long {
+    fn write(&mut self, data: &[u8]) -> io::Result<()>;
+    fn end(self: Box<Self>) -> io::Result<()>;
+}
+/// The longest of them, since the phone needs that much space on top of the file itself.
+pub const LONGEST: u64 = 256 << 20;
+
+/// Anything this small is there sooner over the network.
+pub const WORTH: u64 = 200_000;
+
+/// Pieces per pack, at most. The sender starts small and goes by how long they take.
 pub const PACK: usize = 16;
 pub const PACK_LIMIT: usize = (PACK + 1) * (crate::transfer::PIECE as usize + 40);
 const PREFIX: &str = "pack-";
@@ -47,6 +75,23 @@ impl Shelf for Folder {
         }
         std::fs::read(p)
     }
+    fn part(&self, name: &str, at: u64, len: u64) -> io::Result<Vec<u8>> {
+        use std::io::{Read, Seek};
+        if len > PACK_LIMIT as u64 {
+            return Err(io::Error::other("pack too big"));
+        }
+        let mut f = std::fs::File::open(self.0.join(name))?;
+        for _ in 0..200 {
+            if f.metadata()?.len() >= at + len {
+                f.seek(io::SeekFrom::Start(at))?;
+                let mut b = vec![0; len as usize];
+                f.read_exact(&mut b)?;
+                return Ok(b);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        Err(io::Error::other("the rest of the pack never came"))
+    }
     fn remove(&self, name: &str) {
         let _ = std::fs::remove_file(self.0.join(name));
     }
@@ -69,6 +114,8 @@ fn nonce(n: u32) -> Nonce {
     b[8..].copy_from_slice(&n.to_be_bytes());
     Nonce::assume_unique_for_key(b)
 }
+/// How much sealing adds.
+pub const SEAL: usize = 16;
 pub fn seal(key: &[u8], n: u32, mut data: Vec<u8>) -> io::Result<Vec<u8>> {
     sealer(key)?.seal_in_place_append_tag(nonce(n), Aad::empty(), &mut data).map_err(|_| io::Error::other("couldn't seal"))?;
     Ok(data)

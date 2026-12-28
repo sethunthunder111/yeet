@@ -93,6 +93,8 @@ struct Usb {
     using: Option<(String, String)>,
     /// What the phone says of its port: data comes through, and files are allowed.
     port: Option<(bool, bool)>,
+    /// When it stopped answering while still plugged in.
+    lost: Vec<Instant>,
 }
 
 #[derive(Default)]
@@ -275,8 +277,8 @@ fn watch_usb(h: AppHandle, s: App) {
                     }
                     say(&s, "cable: phone found".into());
                     s.e().send_app(Some(&peer), json!({"k": "cable", "test": test}), vec![]);
-                    // Its answer comes as a message. Without one, look again in a while.
-                    skip.insert(dev.clone(), Instant::now() + Duration::from_secs(60));
+                    // Its answer comes as a message. Without one, or when the cable gets lost, look again soon.
+                    skip.insert(dev.clone(), Instant::now() + Duration::from_secs(10));
                 }
                 // Nothing to see until the person presses Allow on the phone. Look again soon.
                 Ok(Err(why)) => {
@@ -350,8 +352,15 @@ const FASTER: &str = "the normal Wi-Fi was faster";
 /// Bring up the laptop's hotspot next to a running transfer, watch it, take it down. The files keep
 /// moving over the shared network meanwhile, and go back to it if anything here fails.
 fn go_direct(h: &AppHandle, s: &App, peer: String) {
-    if s.cable.lock().unwrap().using.is_some() {
-        return;
+    {
+        let mut c = s.cable.lock().unwrap();
+        c.lost.retain(|t| t.elapsed() < Duration::from_secs(600));
+        // It'll be back in seconds, and switching the Wi-Fi around meanwhile only gets in the way.
+        // Unless it keeps getting lost.
+        let back_soon = c.port.is_some_and(|p| p.0) && c.lost.len() < 3 && c.lost.last().is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+        if c.using.is_some() || back_soon {
+            return;
+        }
     }
     {
         let mut d = s.direct.lock().unwrap();
@@ -394,7 +403,7 @@ fn hotspots(h: &AppHandle, s: &App, peer: &str, test: bool) -> Result<(), String
         }
         last = one_hotspot(h, s, peer, way, test);
         let joined = s.direct.lock().unwrap().joined;
-        trail(s, &format!("{}: {}", way.name(), match &last { Ok(()) => "off again, it worked".to_string(), Err(e) => format!("no good: {e}") }));
+        trail(s, &format!("{}: {}", way.name(), match &last { Ok(()) if joined => "off again, it worked".to_string(), Ok(()) => "off again, the files were done or on the cable before the phone joined".into(), Err(e) => format!("no good: {e}") }));
         if joined && last.is_ok() {
             s.change(|x| x.hot = way.key().into());
         }
@@ -551,6 +560,11 @@ fn run_check(h: AppHandle, s: App) -> Result<(), String> {
             });
             std::thread::sleep(Duration::from_secs(2));
         }
+        let cable = {
+            let c = s.cable.lock().unwrap();
+            c.using.as_ref().filter(|u| u.0 == peer).and_then(|_| c.phone.clone())
+        };
+        check_cable(&h, &s, &peer, cable);
         let able = s.direct.lock().unwrap().able.contains(&peer);
         if able {
             let _ = hotspots(&h, &s, &peer, true);
@@ -566,6 +580,37 @@ fn run_check(h: AppHandle, s: App) -> Result<(), String> {
         trail(&s, "---- check done");
     });
     Ok(())
+}
+
+/// Laptop to phone over the cable: files of three sizes, each step timed. The phone reads them, deletes them,
+/// and measures its own storage, because the cable can't be faster than that.
+fn check_cable(h: &AppHandle, s: &App, peer: &str, phone: Option<Arc<usb::Phone>>) {
+    let Some(p) = phone else {
+        say_check(h, s, "Cable: not in use. Plug it in to have it checked too.");
+        return;
+    };
+    let mut names = vec![];
+    let mut best = Ok(0);
+    for mb in [4, 16, 128] {
+        let name = yeet_core::cable::new_name();
+        names.push(name.clone());
+        match usb::time_one(&p, &name, mb) {
+            Ok((line, rate)) => {
+                trail(s, &format!("check: {line}"));
+                best = Ok(rate);
+            }
+            Err(e) => {
+                best = Err(e.to_string());
+                break;
+            }
+        }
+    }
+    s.e().send_app(Some(peer), json!({"k": "cable_check", "names": names}), vec![]);
+    say_check(h, s, &match best {
+        Ok(r) => format!("Laptop to phone over the cable: {:.1} MB/s", r as f64 / 1e6),
+        Err(e) => format!("Laptop to phone over the cable: failed. {e}"),
+    });
+    std::thread::sleep(Duration::from_secs(6));
 }
 
 /// A stretch of the shared network being measured.
@@ -640,7 +685,10 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
             if s.settings().direct && worth_a_hotspot(&s, &t) {
                 go_direct(h, &s, t.peer.clone());
             }
-            let way = |s: &App| s.live.lock().unwrap().route.clone().unwrap_or("the shared network".into());
+            // Small things don't bother with the cable.
+            let small = t.total <= yeet_core::cable::WORTH && s.cable.lock().unwrap().using.is_some();
+            let way = |s: &App| s.live.lock().unwrap().route.clone().filter(|_| !small).unwrap_or("the shared network".into());
+            let net = if t.net.is_empty() { String::new() } else { format!(", {}", t.net) };
             if first {
                 trail(&s, &format!("{} {} files, {} KB, over {}, laptop on {}", if t.sending { "sending" } else { "getting" }, t.files, t.total / 1000, way(&s), net::describe()));
             }
@@ -650,7 +698,7 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
                 let (at, b) = *l.said.entry(t.id.clone()).or_insert((Instant::now(), t.bytes));
                 (!ended && at.elapsed() >= Duration::from_secs(5)).then(|| {
                     l.said.insert(t.id.clone(), (Instant::now(), t.bytes));
-                    format!("{} of {} KB, {} KB/s", t.bytes / 1000, t.total / 1000, t.bytes.saturating_sub(b) / (at.elapsed().as_millis() as u64).max(1))
+                    format!("{} of {} KB, {} KB/s{net}", t.bytes / 1000, t.total / 1000, t.bytes.saturating_sub(b) / (at.elapsed().as_millis() as u64).max(1))
                 })
             };
             if let Some(l) = line {
@@ -660,7 +708,7 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
                 s.live.lock().unwrap().said.remove(&t.id);
                 s.live.lock().unwrap().began.remove(&t.id);
                 let how = match (t.state, &t.error) { ("stopped", None) => "stopped on this laptop".to_string(), (x, Some(e)) => format!("{x} {e}"), (x, None) => x.into() };
-                trail(&s, &format!("{} {} of {} KB in {} s ({} KB/s), {how}, at the end over {}", if t.sending { "sent" } else { "got" }, t.bytes / 1000, t.total / 1000, t.ms / 1000, t.bytes / t.ms.max(1), way(&s)));
+                trail(&s, &format!("{} {} of {} KB in {} s ({} KB/s), {how}, at the end over {}{net}", if t.sending { "sent" } else { "got" }, t.bytes / 1000, t.total / 1000, t.ms / 1000, t.bytes / t.ms.max(1), way(&s)));
             }
             if ended {
                 refresh(h);
@@ -702,7 +750,10 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
             l.notes.retain(|n| n.peer != id);
         }
         Event::Online { .. } => trail(&s, &format!("phone connected, laptop on {}", net::describe())),
-        Event::RouteLost { .. } if s.cable.lock().unwrap().using.is_some() => drop_cable(h, &s, "it stopped answering"),
+        Event::RouteLost { .. } if s.cable.lock().unwrap().using.is_some() => {
+            s.cable.lock().unwrap().lost.push(Instant::now());
+            drop_cable(h, &s, "it stopped answering");
+        }
         Event::RouteLost { .. } => s.direct.lock().unwrap().gone = Some("the phone lost the hotspot".into()),
         Event::App { id, body } => on_message(h, &s, id, body, blob),
     }

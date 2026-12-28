@@ -13,6 +13,6 @@ pub mod proto;
 mod tls;
 pub mod transfer;
 
-pub use engine::{Config, Engine, Event};
+pub use engine::{Config, Engine, Event, TransferInfo};
 pub use proto::Role;
 pub use transfer::Source;

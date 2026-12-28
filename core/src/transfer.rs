@@ -215,6 +215,8 @@ pub struct Outgoing {
     queue: Mutex<(u32, VecDeque<u32>)>,
     /// Room in the cable folder, per attempt.
     pub room: Mutex<(u32, Arc<tokio::sync::Semaphore>)>,
+    /// Packs in the cable folder that nobody has confirmed yet.
+    pub left: Mutex<Vec<(u32, String)>>,
     pub prog: Progress,
     pub failed: Mutex<Option<String>>,
 }
@@ -229,6 +231,7 @@ impl Outgoing {
             files,
             plan,
             queue: Mutex::new((0, VecDeque::new())),
+            left: Default::default(),
             room: Mutex::new((0, Arc::new(tokio::sync::Semaphore::new(0)))),
             prog: Progress::new(total),
             failed: Mutex::new(None),
@@ -301,10 +304,44 @@ impl Outgoing {
         Ok(b)
     }
 
+    /// Pieces for one long file, already divided into packs, and its size.
+    pub fn portion(&self, attempt: u32) -> (Vec<Vec<u32>>, u64) {
+        let (mut packs, mut size) = (vec![], 0u64);
+        while size < crate::cable::LONGEST {
+            let v: Vec<u32> = (0..4).map_while(|_| self.next(attempt)).collect();
+            if v.is_empty() {
+                break;
+            }
+            size += v.iter().filter_map(|p| self.plan.locate(*p)).map(|x| x.2 as u64 + 40).sum::<u64>() + crate::cable::SEAL as u64;
+            packs.push(v);
+        }
+        (packs, size)
+    }
+    pub fn read_pack(&self, pieces: &[u32]) -> io::Result<Vec<u8>> {
+        let mut v = Vec::with_capacity(pieces.len() * (PIECE as usize + 40) + crate::cable::SEAL);
+        for p in pieces {
+            v.extend(self.read_piece(*p).inspect_err(|e| {
+                *self.failed.lock().unwrap() = Some(e.to_string());
+                self.prog.wake.notify_one();
+            })?);
+        }
+        Ok(v)
+    }
+    pub fn put_back(&self, attempt: u32, packs: Vec<Vec<u32>>) {
+        let mut q = self.queue.lock().unwrap();
+        if q.0 == attempt {
+            packs.into_iter().flatten().rev().for_each(|p| q.1.push_front(p));
+        }
+    }
+    /// Still wanted, by this attempt.
+    pub fn wants(&self, attempt: u32) -> bool {
+        self.queue.lock().unwrap().0 == attempt && !self.prog.finished.load(Relaxed)
+    }
+
     /// The next few pieces in one block. Empty when nothing is left for this attempt.
-    pub fn pack(&self, attempt: u32) -> io::Result<Vec<u8>> {
+    pub fn pack(&self, attempt: u32, most: usize) -> io::Result<Vec<u8>> {
         let mut v = Vec::new();
-        for _ in 0..crate::cable::PACK {
+        for _ in 0..most.min(crate::cable::PACK) {
             let Some(p) = self.next(attempt) else { break };
             v.extend(self.read_piece(p).inspect_err(|e| {
                 *self.failed.lock().unwrap() = Some(e.to_string());
@@ -433,6 +470,13 @@ pub struct Incoming {
     st: Mutex<RecvState>,
     pub attempt: AtomicU32,
     pub live: AtomicU32,
+    /// Parts of long files couldn't be read here. Ask for short ones.
+    pub no_parts: AtomicBool,
+    pub again: AtomicBool,
+    /// Long files in the cable folder, and how many of their packs are done with.
+    pub long: Mutex<HashMap<String, u32>>,
+    /// Packs, time spent fetching them, the longest of those, and time spent putting them in place.
+    cable: Mutex<(u32, Duration, Duration, Duration)>,
     pub prog: Progress,
     pub failed: Mutex<Option<String>>,
 }
@@ -476,6 +520,10 @@ impl Incoming {
             tmp,
             attempt: AtomicU32::new(0),
             live: AtomicU32::new(0),
+            no_parts: Default::default(),
+            again: Default::default(),
+            long: Default::default(),
+            cable: Default::default(),
             failed: Mutex::new(None),
         })
     }
@@ -548,6 +596,23 @@ impl Incoming {
     }
 
     /// Take in one block made by `pack`.
+    pub fn done_with(&self, long: &str) -> u32 {
+        let mut l = self.long.lock().unwrap();
+        let n = l.entry(long.into()).or_insert(0);
+        *n += 1;
+        *n
+    }
+    pub fn took(&self, get: Duration, rest: Duration, note: String) {
+        let mut c = self.cable.lock().unwrap();
+        *c = (c.0 + 1, c.1 + get, c.2.max(get), c.3 + rest);
+        *self.prog.net.lock().unwrap() = format!("by cable: {} packs, {} ms fetching them ({} at worst{note}), {} ms unpacking", c.0, c.1.as_millis(), c.2.as_millis(), c.3.as_millis());
+    }
+
+    /// More is on its way, says the other side.
+    pub fn alive(&self) {
+        self.prog.touch();
+    }
+
     pub fn unpack(&self, mut b: &[u8]) -> io::Result<()> {
         while !b.is_empty() {
             let bad = || io::Error::other("a pack makes no sense");

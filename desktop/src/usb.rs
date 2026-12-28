@@ -2,7 +2,7 @@
 //! No driver, no developer setting, and no network, so nobody's internet changes.
 
 use std::io;
-use yeet_core::cable::Shelf;
+use yeet_core::cable::{Long, Shelf};
 
 /// Where the phone app keeps its side, from the top of the phone's storage.
 #[cfg(windows)]
@@ -19,9 +19,13 @@ pub enum Missing {
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use std::sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc,
+    };
     use std::time::{Duration, Instant};
     use windows::{
-        core::{HSTRING, PCWSTR, PWSTR},
+        core::{Interface, HSTRING, PCWSTR, PWSTR},
         Win32::{
             Devices::PortableDevices::*,
             Foundation::PROPERTYKEY,
@@ -88,6 +92,49 @@ mod imp {
         _dev: IPortableDevice,
         content: IPortableDeviceContent,
         folder: HSTRING,
+        /// Bytes the phone took, ever.
+        moved: Arc<AtomicU64>,
+        /// The block size Windows asks for.
+        step: Arc<AtomicU64>,
+    }
+    /// A file on its way to the phone.
+    struct Growing {
+        s: IStream,
+        step: usize,
+        moved: Arc<AtomicU64>,
+        ended: bool,
+    }
+    impl Long for Growing {
+        fn write(&mut self, data: &[u8]) -> io::Result<()> {
+            for c in data.chunks(self.step) {
+                let mut at = 0;
+                while at < c.len() {
+                    let mut n = 0u32;
+                    // SAFETY: the pointer and length belong to `c`.
+                    unsafe { self.s.Write(c[at..].as_ptr() as _, (c.len() - at) as u32, Some(&mut n)) }.ok().map_err(bad)?;
+                    if n == 0 {
+                        return Err(io::ErrorKind::WriteZero.into());
+                    }
+                    at += n as usize;
+                    self.moved.fetch_add(n as u64, Relaxed);
+                }
+            }
+            Ok(())
+        }
+        fn end(mut self: Box<Self>) -> io::Result<()> {
+            self.ended = true;
+            unsafe { self.s.Commit(STGC_DEFAULT) }.map_err(bad)
+        }
+    }
+    impl Drop for Growing {
+        fn drop(&mut self) {
+            if !self.ended {
+                // Without this the phone would wait for the rest, and answer nothing else.
+                if let Ok(d) = self.s.cast::<IPortableDeviceDataStream>() {
+                    let _ = unsafe { d.Cancel() };
+                }
+            }
+        }
     }
     // SAFETY: made from the free-threaded class, which Windows allows on any thread.
     unsafe impl Send for Phone {}
@@ -155,7 +202,7 @@ mod imp {
                     }
                     let who = children(&content, &at).map_err(bad)?.into_iter().find_map(|c| c.0.strip_prefix("id-").map(String::from));
                     if let Some(w) = who {
-                        return Ok(Ok((w, Phone { _dev: dev, content, folder: at })));
+                        return Ok(Ok((w, Phone { _dev: dev, content, folder: at, moved: Default::default(), step: Default::default() })));
                     }
                     lost = Missing::Folder(format!("{path} has no id file"));
                 }
@@ -164,8 +211,8 @@ mod imp {
         }
     }
 
-    impl Shelf for Phone {
-        fn put(&self, name: &str, data: &[u8]) -> io::Result<()> {
+    impl Phone {
+        fn make(&self, name: &str, size: u64) -> io::Result<Growing> {
             com();
             unsafe {
                 let v: IPortableDeviceValues = CoCreateInstance(&PortableDeviceValues, None, CLSCTX_INPROC_SERVER).map_err(bad)?;
@@ -173,26 +220,36 @@ mod imp {
                 v.SetStringValue(&WPD_OBJECT_PARENT_ID, &self.folder).map_err(bad)?;
                 v.SetStringValue(&WPD_OBJECT_NAME, &n).map_err(bad)?;
                 v.SetStringValue(&WPD_OBJECT_ORIGINAL_FILE_NAME, &n).map_err(bad)?;
-                v.SetUnsignedLargeIntegerValue(&WPD_OBJECT_SIZE, data.len() as u64).map_err(bad)?;
+                v.SetUnsignedLargeIntegerValue(&WPD_OBJECT_SIZE, size).map_err(bad)?;
                 v.SetGuidValue(&WPD_OBJECT_FORMAT, &WPD_OBJECT_FORMAT_UNSPECIFIED).map_err(bad)?;
                 v.SetGuidValue(&WPD_OBJECT_CONTENT_TYPE, &WPD_CONTENT_TYPE_UNSPECIFIED).map_err(bad)?;
                 let (mut s, mut step, mut cookie) = (None::<IStream>, 0u32, PWSTR::null());
                 self.content.CreateObjectWithPropertiesAndData(&v, &mut s, &mut step, &mut cookie).map_err(bad)?;
                 take(cookie);
                 let s = s.ok_or_else(|| io::Error::other("no stream"))?;
-                for c in data.chunks((step as usize).max(256 * 1024)) {
-                    let mut at = 0;
-                    while at < c.len() {
-                        let mut n = 0u32;
-                        s.Write(c[at..].as_ptr() as _, (c.len() - at) as u32, Some(&mut n)).ok().map_err(bad)?;
-                        if n == 0 {
-                            return Err(io::ErrorKind::WriteZero.into());
-                        }
-                        at += n as usize;
-                    }
-                }
-                s.Commit(STGC_DEFAULT).map_err(bad)
+                self.step.store(step as u64, Relaxed);
+                Ok(Growing { s, step: (step as usize).max(256 * 1024), moved: self.moved.clone(), ended: false })
             }
+        }
+    }
+
+    impl Shelf for Phone {
+        fn put(&self, name: &str, data: &[u8]) -> io::Result<()> {
+            let mut f = self.make(name, data.len() as u64)?;
+            f.write(data)?;
+            Box::new(f).end()
+        }
+
+        fn begin(&self, name: &str, total: u64) -> Option<io::Result<Box<dyn Long>>> {
+            Some(self.make(name, total).map(|f| Box::new(f) as Box<dyn Long>))
+        }
+
+        fn moved(&self) -> u64 {
+            self.moved.load(Relaxed)
+        }
+
+        fn note(&self) -> String {
+            format!(", in blocks of {} KB", self.step.load(Relaxed) / 1024)
         }
 
         fn get(&self, name: &str) -> io::Result<Vec<u8>> {
@@ -257,3 +314,23 @@ mod imp {
 }
 
 pub use imp::{name, plugged, Phone};
+
+/// How long one file of this size takes, step by step, in words for the log. And bytes a second.
+pub fn time_one(p: &Phone, name: &str, mb: usize) -> io::Result<(String, u64)> {
+    use std::time::Instant;
+    let block = vec![7u8; 1 << 20];
+    let t = Instant::now();
+    let mut f = p.begin(name, (mb as u64) << 20).ok_or(io::ErrorKind::Unsupported)??;
+    let start = t.elapsed();
+    let mut worst = 0;
+    for _ in 0..mb {
+        let t = Instant::now();
+        f.write(&block)?;
+        worst = worst.max(t.elapsed().as_millis());
+    }
+    let wrote = t.elapsed();
+    f.end()?;
+    let all = t.elapsed();
+    let rate = ((mb as u64) << 20) * 1000 / (all.as_millis() as u64).max(1);
+    Ok((format!("one file of {mb} MB to the phone: {} ms to start, {} ms to write (slowest MB {worst} ms), {} ms to finish, {} KB/s{}", start.as_millis(), (wrote - start).as_millis(), (all - wrote).as_millis(), rate / 1000, p.note()), rate))
+}

@@ -8,11 +8,12 @@ use std::{
         Arc,
     },
 };
-use yeet_core::{cable::Shelf, command, proto::Role, Config, Engine, Event};
+use yeet_core::{cable::{Long, Shelf}, command, proto::Role, Config, Engine, Event};
 
 /// Stands in for Windows' own access to a phone: reaches the folder with adb, as another user than the app.
 struct Adb(String);
 static CUT: AtomicBool = AtomicBool::new(false);
+static SHORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl Adb {
     fn run(&self, args: &[&str]) -> io::Result<Vec<u8>> {
@@ -32,10 +33,38 @@ impl Shelf for Adb {
         println!("{}", serde_json::json!({"e": "pack", "put": true, "ok": r.is_ok()}));
         r.map(|_| ())
     }
+    fn begin(&self, name: &str, _: u64) -> Option<io::Result<Box<dyn Long>>> {
+        if SHORT.load(Relaxed) {
+            return None;
+        }
+        println!("{}", serde_json::json!({"e": "pack", "put": true, "long": true, "ok": true}));
+        let c = std::process::Command::new("adb").args(["exec-in", &format!("cat > {}/{name}", self.0)]).stdin(std::process::Stdio::piped()).spawn();
+        Some(c.map(|c| Box::new(Push(c)) as Box<dyn Long>))
+    }
     fn get(&self, name: &str) -> io::Result<Vec<u8>> {
         let r = self.run(&["exec-out", "cat", &format!("{}/{name}", self.0)]);
         println!("{}", serde_json::json!({"e": "pack", "put": false, "ok": r.is_ok()}));
         r
+    }
+}
+
+struct Push(std::process::Child);
+impl Long for Push {
+    fn write(&mut self, data: &[u8]) -> io::Result<()> {
+        if CUT.load(Relaxed) {
+            return Err(io::Error::other("unplugged"));
+        }
+        io::Write::write_all(self.0.stdin.as_mut().unwrap(), data)
+    }
+    fn end(mut self: Box<Self>) -> io::Result<()> {
+        drop(self.0.stdin.take());
+        self.0.wait().map(|_| ())
+    }
+}
+impl Drop for Push {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -67,6 +96,7 @@ fn main() {
         match c["do"].as_str() {
             Some("cable_adb") => {
                 CUT.store(false, Relaxed);
+                SHORT.store(c["short"] == true, Relaxed);
                 e.set_cable(c["id"].as_str().unwrap(), Arc::new(Adb(c["dir"].as_str().unwrap().into())));
                 continue;
             }

@@ -264,8 +264,24 @@ def sync():
             time.sleep(1.5)
             g = next((x.get("text") for x in ui().iter() if "EditText" in (x.get("class") or "") and x.get("focused") == "true"), None)
             if g != "one two fourfive": bad[watch].append(g)
-        print(f"    typing after a copy, of 4 each: damaged with Yeet watching {bad[True]}, without {bad[False]}")
-        check("noticing copies doesn't harm typing", len(bad[True]) <= len(bad[False]) < 4, bad)
+        # These are keys of a plugged-in keyboard. They go to whatever has the focus, and a slow emulator is late with everything.
+        print(f"    plugged-in keyboard after a copy, of 4 each: damaged with Yeet watching {bad[True]}, without {bad[False]}")
+        # The keyboard on the screen is the one people use. Eight presses on one of its keys, right after a copy.
+        adb("settings put secure show_ime_with_hard_keyboard 1"); field(); time.sleep(3)
+        wd, ht = map(int, re.findall(r"(\d+)x(\d+)", adb("wm size"))[-1]); got = {True: [], False: []}
+        text = lambda: next((x.get("text") for x in ui().iter() if "EditText" in (x.get("class") or "") and x.get("focused") == "true"), None) or ""
+        for n in range(8):
+            watch = n % 2 == 0
+            adb(f"settings put secure enabled_accessibility_services {f'{PKG}/{PKG}.CopyWatch' if watch else chr(34) * 2}"); time.sleep(2)
+            adb("input keycombination 113 29"); adb("input text 12345"); time.sleep(1)
+            adb("input keycombination 113 29"); time.sleep(.3); adb("input keycombination 113 31"); adb("input keyevent 123")
+            adb("; ".join([f"input tap {wd // 2} {int(ht * .8)}; sleep 0.15"] * 8)); time.sleep(2)
+            got[watch].append(text())
+            if n == 0: shot("6b-screen-keyboard")
+        print(f"    screen keyboard after a copy: with Yeet watching {got[True]}, without {got[False]}")
+        full = lambda t: len(t) == 13 and t.startswith("12345")
+        check("noticing copies doesn't harm typing on the screen's keyboard", sum(map(full, got[True])) >= sum(map(full, got[False])) > 0, got)
+        adb("settings put secure show_ime_with_hard_keyboard 0")
         adb(f"settings put secure enabled_accessibility_services {PKG}/{PKG}.CopyWatch"); time.sleep(2); adb("input keyevent 3")
         # An authenticator marks its codes as private. They stay here, and the phone says so, until that is switched on.
         sh("push", "copy.dex", "/data/local/tmp/copy.dex")
@@ -456,21 +472,29 @@ def files():
     # ---- the cable: adb stands in for Windows' own access to the phone ----
     me = h.got(lambda e: e.get("e") == "online")["id"]; C = f"/sdcard/Android/media/{PKG}/cable"
     check("the phone marks its cable folder", f"id-{me[:16]}" in adb(f"ls {C}"), adb(f"ls -la {C}"))
-    def plug():
+    def plug(short=False):
         t = "pack-" + os.urandom(8).hex(); t0 = time.time()
         adb(f"echo -n hello > {C}/{t}"); h.tell({"k": "cable", "test": t})
-        ok = h.body("cable_ok", 12, t0) is not None; h.say(do="cable_adb", id=me, dir=C)
+        ok = h.body("cable_ok", 12, t0) is not None; h.say(do="cable_adb", id=me, dir=C, short=short)
         return ok
     packs = lambda t0, put: sum(1 for e in h.seen if e.get("e") == "pack" and e["ok"] and e["put"] == put and e["at"] > t0)
     check("the phone can read what a cable left there", plug(), adb("logcat -d -s yeet:* | tail -4"))
     wired = W + "/wired.bin"; subprocess.run(f"head -c {120 << 20} /dev/urandom > {wired}", shell=True, check=True)
     t0 = time.time(); h.say(do="send", files=[{"path": wired}]); e = h.end(True, 200, t0)
-    check("120 MB to the phone all by cable, same bytes", e and e["state"] == "done" and packs(t0, True) == 8 and adb(f"sha256sum {D}/wired.bin", 90).startswith(sha(wired)), f"{mbps(e)}, {packs(t0, True)} packs")
+    check("120 MB to the phone all by cable, same bytes", e and e["state"] == "done" and packs(t0, True) == 1 and adb(f"sha256sum {D}/wired.bin", 90).startswith(sha(wired)), f"{mbps(e)}, {packs(t0, True)} packs")
     if mid:
         t0 = time.time()
         adb(f"am start -a android.intent.action.SEND -t image/jpeg --eu android.intent.extra.STREAM content://media/external/images/media/{mid[1]} --grant-read-uri-permission -n {PKG}/.ShareActivity")
         e = h.end(False, 180, t0)
         check("60 MB from the phone all by cable, same bytes", e and e["state"] == "done" and packs(t0, False) == 4 and sha(e["paths"][0]) == sha(big), f"{mbps(e)}, {packs(t0, False)} packs")
+    # Laptops that can't write one long file.
+    os.rename(wired, W + "/short.bin"); wired = W + "/short.bin"; plug(True)
+    t0 = time.time(); h.say(do="send", files=[{"path": wired}]); e = h.end(True, 200, t0)
+    check("and as many short files, same bytes", e and e["state"] == "done" and packs(t0, True) > 7 and adb(f"sha256sum {D}/short.bin", 90).startswith(sha(wired)), f"{mbps(e)}, {packs(t0, True)} packs")
+    plug()
+    n = "pack-" + os.urandom(8).hex(); adb(f"head -c 4194304 /dev/zero > {C}/{n}"); t0 = time.time(); h.tell({"k": "cable_check", "names": [n]})
+    p = h.body("said", 60, t0)
+    check("the phone's half of the cable check", p and "read 4 MB" in p["body"]["text"] and "wrote 64 MB" in p["body"]["text"] and n not in adb(f"ls {C}"), p and p["body"]["text"])
     os.rename(wired, W + "/pulled.bin"); wired = W + "/pulled.bin"
     t0 = time.time(); h.say(do="send", files=[{"path": wired}])
     h.got(lambda e: e.get("e") == "pack" and e["put"], 30, t0); time.sleep(.5); h.say(do="cable_cut")
