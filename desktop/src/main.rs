@@ -884,7 +884,7 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
         }
         "direct_ok" => {
             let mut d = s.direct.lock().unwrap();
-            if d.busy && d.spot.is_some() && s.cable.lock().unwrap().using.is_none() {
+            if d.busy && d.spot.is_some() && (m["test"] == true || s.cable.lock().unwrap().using.is_none()) {
                 d.joined = true;
                 d.mhz = m["mhz"].as_u64().unwrap_or(0);
                 drop(d);

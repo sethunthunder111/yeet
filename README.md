@@ -22,11 +22,11 @@ Files, clipboard and notifications between a Windows laptop and an Android phone
 
 ## The cable
 
-With the phone on a USB cable and "Allow" pressed on it, files go that way first. The laptop uses Windows' own access to phones, the one Explorer uses for photos, so there is no driver, no developer setting and no network involved. File data lies in the phone app's folder in `Android/media` as packs sealed with a key that only travels over the paired link, and is removed once taken. Pull the cable and the rest goes over the network.
+With the phone on a USB cable and "Allow" pressed on it, files go that way first. The laptop uses Windows' own access to phones, the one Explorer uses for photos, so there is no driver, no developer setting and no network involved. File data lies in the phone app's folder in `Android/media`, sealed with a key that only travels over the paired link, and is removed once taken. Laptop to phone goes as long files of up to 256 MB that the phone reads while they still grow, because every new file costs a phone time. Phones or laptops that can't do that get packs of up to 16 MB. Files of 200 KB or less stay on the network. Pull the cable and the rest goes over the network.
 
 ## The direct link
 
-Files start over the shared network right away. When they'd still be busy by the time it's up, the laptop also opens its own hotspot (5 GHz where the card allows it), next to the network it's on, and the phone joins it next to its own Wi-Fi. Only file data moves over, everything else stays put. The hotspot goes off when the files are done. If it can't be made or joined, cuts anyone's internet, or turns out slower, the files stay on or go back to the shared network. The code for that fallback is tested. The radio part has not been tried on real hardware yet.
+Files start over the shared network right away. When they'd still be busy by the time it's up, the laptop also opens its own hotspot next to the network it's on: a Wi-Fi Direct group first, because Android skips networks that aren't marked as one, and Windows' own hotspot second. The phone joins it next to its own Wi-Fi. Only file data moves over, everything else stays put. The hotspot goes off when the files are done. If it can't be made or joined, cuts anyone's internet, or turns out slower, the files stay on or go back to the shared network. The code for that fallback is tested. The Wi-Fi Direct group has not been tried on real hardware yet, and phones didn't join the other kind. **Check the connection** in Settings measures the Wi-Fi, the cable and both hotspots, and leaves both devices' logs in one file.
 
 ## What Android doesn't allow
 

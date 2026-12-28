@@ -136,7 +136,7 @@ object Direct {
         val id = laptop
         leave()
         Link.work.post {
-            if (id != null) runCatching { Core.ask(obj("do" to "fast", "id" to id)) }
+            if (id != null && !Cable.on) runCatching { Core.ask(obj("do" to "fast", "id" to id)) }
             Link.tell(obj("k" to "direct_no", "why" to why))
         }
     }
