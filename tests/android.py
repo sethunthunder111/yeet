@@ -46,11 +46,14 @@ def shot(name):
 
 
 def ui():
-    adb("uiautomator dump --windows /sdcard/u.xml")
-    try:
-        return ET.fromstring(sh("exec-out", "cat", "/sdcard/u.xml").stdout)
-    except ET.ParseError:
-        return ET.Element("x")
+    # Looking at the screen fails now and then while something on it still moves.
+    for _ in range(3):
+        adb("rm -f /sdcard/u.xml; uiautomator dump --windows /sdcard/u.xml")
+        try:
+            return ET.fromstring(sh("exec-out", "cat", "/sdcard/u.xml").stdout)
+        except ET.ParseError:
+            time.sleep(1)
+    return ET.Element("x")
 
 
 def find(rx, tree=None):
