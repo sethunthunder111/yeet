@@ -196,7 +196,8 @@ def sync():
     def field():
         for n in range(3):
             adb("am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact")
-            if until(lambda: find("^First name$"), 25): break
+            # The words "First name" are gone once something is typed there.
+            if until(lambda: next((x for x in ui().iter() if "EditText" in (x.get("class") or "")), None) is not None, 25): break
             # The emulator's contacts app sometimes doesn't come up. That says nothing about Yeet.
             print("    contacts didn't open, once more"); adb("am force-stop com.google.android.contacts"); time.sleep(2)
         time.sleep(2)
@@ -290,6 +291,10 @@ def sync():
         for n in range(8):
             watch = n % 2 == 0
             adb(f"settings put secure enabled_accessibility_services {f'{PKG}/{PKG}.CopyWatch' if watch else chr(34) * 2}"); time.sleep(2)
+            # The field can let go of the focus when the service is switched. Then nothing typed would count, with or without Yeet.
+            if field_now() is None and (x := next((x for x in ui().iter() if "EditText" in (x.get("class") or "")), None)) is not None:
+                a = list(map(int, re.findall(r"\d+", x.get("bounds")))); adb(f"input tap {(a[0] + a[2]) // 2} {(a[1] + a[3]) // 2}"); time.sleep(1.5)
+            if field_now() is None: field(); time.sleep(2)
             adb("input keycombination 113 29"); adb("input text 12345"); time.sleep(1)
             adb("input keycombination 113 29"); time.sleep(.3); adb("input keycombination 113 31"); adb("input keyevent 123")
             adb("; ".join([f"input tap {wd // 2} {int(ht * .8)}; sleep 0.15"] * 8)); time.sleep(2)
