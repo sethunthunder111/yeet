@@ -67,7 +67,7 @@ From Android 15 on, the system hides login codes from apps like this one.
 
 ## Build
 
-GitHub Actions builds and tests both apps on every push: `windows.yml` installs the real setup file and drives the app, `android.yml` drives the real APK on emulators. The release APK is signed outside this repo. The signing key must never change, or updates won't install over the old version.
+GitHub Actions builds and tests both apps on every push to their code: `windows.yml` installs the real setup file and drives the app, `android.yml` drives the real APK on emulators. The release APK is signed outside this repo. The signing key must never change, or updates won't install over the old version.
 
 ```
 cargo test -p yeet-core          # shared core

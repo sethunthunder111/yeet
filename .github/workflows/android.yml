@@ -3,15 +3,17 @@ on:
   push:
     paths: [core/**, jni/**, android/**, Cargo.*, tests/**, .github/workflows/android.yml]
   workflow_dispatch:
+    inputs:
+      update_from: {description: 'Also check updating from the version at this commit', required: false}
 permissions: {contents: read}
 concurrency: {group: "android-${{ github.sha }}"}
 jobs:
   apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions: {contents: write}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
       - uses: actions/cache@v4
         with:
           path: |
@@ -68,31 +70,37 @@ jobs:
           B=$ANDROID_HOME/build-tools/36.0.0
           $B/zipalign -P 16 -f 4 app/build/outputs/apk/release/app-release-unsigned.apk ../unsigned.apk
           cp $B/lib/apksigner.jar ..
+      - name: The older version, to update from
+        if: inputs.update_from
+        env: {FROM: '${{ inputs.update_from }}'}
+        run: |
+          git worktree add /tmp/old "$FROM"
+          rustup target add x86_64-linux-android
+          command -v cargo-ndk || cargo install cargo-ndk --locked
+          export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$(ls $ANDROID_HOME/ndk | grep '^27' | tail -1)
+          export CARGO_TARGET_DIR=$PWD/target JAVA_HOME=$JAVA_HOME_17_X64 YEET_BUILD=1
+          (cd /tmp/old && cargo ndk -t x86_64 -P 30 -o android/app/src/main/jniLibs build --release -p yeet-jni && cd android && ./gradlew --no-daemon -q assembleRelease)
+          $ANDROID_HOME/build-tools/36.0.0/zipalign -P 16 -f 4 /tmp/old/android/app/build/outputs/apk/release/app-release-unsigned.apk old-unsigned.apk
       - uses: actions/upload-artifact@v4
         with:
           name: apk-unsigned
           path: |
             unsigned.apk
+            old-unsigned.apk
             apksigner.jar
             built/yeet-cli
             probe/yeet-cli
           retention-days: 5
-      - if: success()
-        env: {GH_TOKEN: '${{ github.token }}'}
-        run: |
-          gh release view dev -R $GITHUB_REPOSITORY >/dev/null 2>&1 || gh release create dev -R $GITHUB_REPOSITORY --prerelease --target main -t "Test builds" -n "Unsigned builds and screenshots from the last test run. For the real thing, take the newest numbered release."
-          gh release upload dev unsigned.apk apksigner.jar -R $GITHUB_REPOSITORY --clobber
 
   use-it:
     needs: apk
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    permissions: {contents: write}
     strategy:
       fail-fast: false
       matrix:
         api: [34, 36]
-        part: [sync, files]
+        part: ${{ fromJSON(inputs.update_from && '["sync", "files", "update"]' || '["sync", "files"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -102,6 +110,7 @@ jobs:
           keytool -genkeypair -keystore t.jks -storepass test1234 -alias t -keyalg RSA -keysize 2048 -validity 30 -dname CN=test
           java -jar apksigner.jar sign --ks t.jks --ks-pass pass:test1234 --out yeet.apk unsigned.apk
           java -jar apksigner.jar verify yeet.apk
+          [ ! -f old-unsigned.apk ] || java -jar apksigner.jar sign --ks t.jks --ks-pass pass:test1234 --out old.apk old-unsigned.apk
           chmod +x built/yeet-cli
           J=$(ls -d $ANDROID_HOME/platforms/android-3* | sort -V | tail -1)/android.jar
           mkdir -p cls; javac -source 17 -target 17 -cp $J -d cls tests/copy/Copy.java
@@ -131,8 +140,3 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: {name: 'android-shots-${{ matrix.api }}-${{ matrix.part }}', path: shots, retention-days: 5}
-      - if: always()
-        env: {GH_TOKEN: '${{ github.token }}'}
-        run: |
-          gh release view dev -R $GITHUB_REPOSITORY >/dev/null 2>&1 || gh release create dev -R $GITHUB_REPOSITORY --prerelease --target main -t "Test builds" -n "Unsigned builds and screenshots from the last test run. For the real thing, take the newest numbered release."
-          [ -d shots ] && tar czf android-${{ matrix.api }}-${{ matrix.part }}.tgz shots && gh release upload dev android-${{ matrix.api }}-${{ matrix.part }}.tgz -R $GITHUB_REPOSITORY --clobber

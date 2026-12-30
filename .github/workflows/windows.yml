@@ -9,7 +9,6 @@ jobs:
   exe:
     runs-on: windows-latest
     timeout-minutes: 35
-    permissions: {contents: write}
     steps:
       - uses: actions/checkout@v4
       - id: made
@@ -49,16 +48,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: {name: setup, path: made, retention-days: 5}
 
-      - if: success()
-        env: {GH_TOKEN: '${{ github.token }}'}
-        shell: bash
-        run: |
-          gh release view dev -R $GITHUB_REPOSITORY >/dev/null 2>&1 || gh release create dev -R $GITHUB_REPOSITORY --prerelease --target main -t "Test builds" -n "Unsigned builds and screenshots from the last test run. For the real thing, take the newest numbered release."
-          gh release upload dev made/Yeet-setup.exe -R $GITHUB_REPOSITORY --clobber
-
   use-it:
     needs: exe
-    permissions: {contents: write}
     runs-on: windows-latest
     timeout-minutes: 12
     steps:
@@ -77,9 +68,3 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: {name: windows-shots, path: shots, retention-days: 5}
-      - if: always()
-        env: {GH_TOKEN: '${{ github.token }}'}
-        shell: bash
-        run: |
-          gh release view dev -R $GITHUB_REPOSITORY >/dev/null 2>&1 || gh release create dev -R $GITHUB_REPOSITORY --prerelease --target main -t "Test builds" -n "Unsigned builds and screenshots from the last test run. For the real thing, take the newest numbered release."
-          [ -d shots ] && tar czf windows.tgz shots && gh release upload dev windows.tgz -R $GITHUB_REPOSITORY --clobber

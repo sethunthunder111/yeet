@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drives the real APK on an emulator, with yeet-cli playing the laptop.
-tests/android.py <yeet-cli> <apk> <out dir> <sync|files>"""
+tests/android.py <yeet-cli> <apk> <out dir> <sync|files|update>
+"update" starts from old.apk and installs the new one over it."""
 import hashlib, json, os, re, subprocess, sys, threading, time
 import xml.etree.ElementTree as ET
 
@@ -112,7 +113,7 @@ def mbps(e):
 
 sdk = int(adb("getprop ro.build.version.sdk"))
 print("Android", adb("getprop ro.build.version.release"), "sdk", sdk)
-r = sh("install", "-r", APK, t=180)
+r = sh("install", "-r", "old.apk" if PART == "update" else APK, t=180)
 check("installs", "Success" in r.stdout, r.stdout + r.stderr if "Success" not in r.stdout else "")
 adb("pm grant app.carry.sync android.permission.POST_NOTIFICATIONS")
 adb("settings put system screen_off_timeout 1800000; svc power stayon true; input keyevent 82; wm dismiss-keyguard")
@@ -520,7 +521,21 @@ def files():
 
 
 
-{"sync": sync, "files": files}[PART]()
+def update():
+    version = lambda: " ".join(re.findall(r"version(?:Name|Code)=\S+", adb(f"dumpsys package {PKG}"))[:2])
+    was, t0 = version(), time.time()
+    r = sh("install", "-r", APK, t=180)
+    check("installs over the older version", "Success" in r.stdout and version() != was, f"{was} -> {version()} {r.stderr}")
+    # Nothing is opened or pressed here: it should come back by itself, still paired.
+    check("still paired, and connects again by itself", h.got(lambda e: e.get("e") == "online", 60, t0 + 1))
+    adb(f"am start -W -n {PKG}/.MainActivity", t=90)
+    check("opens on the paired screen", until(lambda: find("Send clipboard"), 40)); shot("9-updated")
+    t0 = time.time(); src = W + "/after.bin"; open(src, "wb").write(os.urandom(3_000_000))
+    h.say(do="send", files=[{"path": src}]); e = h.end(True, 60, t0)
+    check("a file still goes to it", e and e["state"] == "done", mbps(e))
+
+
+{"sync": sync, "files": files, "update": update}[PART]()
 
 crash = sh("logcat", "-d", "-b", "crash").stdout
 check("no crashes", PKG not in crash, "\n" + crash[-3000:] if PKG in crash else "")
