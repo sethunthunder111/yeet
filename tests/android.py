@@ -196,8 +196,9 @@ def sync():
     def field():
         for n in range(3):
             adb("am start -a android.intent.action.INSERT -t vnd.android.cursor.dir/contact")
-            # The words "First name" are gone once something is typed there.
-            if until(lambda: next((x for x in ui().iter() if "EditText" in (x.get("class") or "")), None) is not None, 25): break
+            if until(lambda: find("^First name$"), 25): break
+            # Those words are gone once something is typed there.
+            if until(lambda: next((x for x in ui().iter() if "EditText" in (x.get("class") or "")), None) is not None, 2): break
             # The emulator's contacts app sometimes doesn't come up. That says nothing about Yeet.
             print("    contacts didn't open, once more"); adb("am force-stop com.google.android.contacts"); time.sleep(2)
         time.sleep(2)
@@ -282,12 +283,12 @@ def sync():
         # A look at the screen can fail on a slow machine. That's not the same as letters going missing, so look again.
         field_now = lambda: next((x for x in ui().iter() if "EditText" in (x.get("class") or "") and x.get("focused") == "true"), None)
         def text():
-            t0 = time.time(); x = until(field_now, 12)
-            if x is None:
+            t0 = time.time(); got_it = until(lambda: [x for x in [field_now()] if x is not None], 12) # An element without children counts as false.
+            if not got_it:
                 shot("6c-no-field"); print("    no field to read:", adb("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'"), "|", adb("uiautomator dump --windows /sdcard/u.xml")[:200])
                 return "unreadable"
             if time.time() - t0 > 4: print(f"    read the field after {time.time() - t0:.0f} s")
-            return x.get("text") or ""
+            return got_it[0].get("text") or ""
         for n in range(8):
             watch = n % 2 == 0
             adb(f"settings put secure enabled_accessibility_services {f'{PKG}/{PKG}.CopyWatch' if watch else chr(34) * 2}"); time.sleep(2)
