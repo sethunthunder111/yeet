@@ -2,6 +2,7 @@ name: Shared core
 on:
   push:
     paths: [core/**, tests/*.sh, .github/workflows/link.yml]
+  workflow_dispatch:
 permissions: {contents: read}
 jobs:
   link:

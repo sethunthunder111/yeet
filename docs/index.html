@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Yeet: copy on your laptop, paste on your phone</title>
+<meta name="description" content="Yeet links a Windows laptop and an Android phone over your own Wi-Fi: clipboard, notifications, screenshots and files. No account, no server. An early version.">
+<link rel="canonical" href="https://sethunthunder111.github.io/yeet/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Yeet">
+<meta property="og:description" content="Copy on your laptop, paste on your phone. A Windows and Android app that uses your own Wi-Fi. An early version.">
+<meta property="og:url" content="https://sethunthunder111.github.io/yeet/">
+<meta property="og:image" content="https://sethunthunder111.github.io/yeet/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#2f7357" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#1b4636" media="(prefers-color-scheme:dark)">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="touch.png">
+<link rel="preload" href="archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#app">Skip the court</a>
+
+<header class="hero on-court">
+  <div class="bar">
+    <a class="name" href="./"><img src="icon.svg" alt="" width="32" height="32">Yeet</a>
+    <nav aria-label="Main"><a class="wide" href="#going">How it’s going</a><a class="wide" href="#reads">What it can read</a><a href="https://github.com/sethunthunder111/yeet">GitHub</a></nav>
+  </div>
+
+  <div class="court" id="court">
+    <i class="s1"></i><i class="s2"></i><i class="v1"></i><i class="v2"></i><i class="c"></i>
+    <h1><span class="from"><b>Copy</b> <b>on your</b> <b>laptop,</b></span> <span class="to"><b>paste</b> <b>on your</b> <b>phone.</b></span></h1>
+    <div class="net" aria-hidden="true"></div>
+    <div class="shade" aria-hidden="true" hidden></div>
+    <button class="ball" type="button" aria-label="Throw the ball over the net" hidden><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="19"/><path d="M5 8.500C14 13 14 27 5 31.500M35 8.500C26 13 26 27 35 31.5"/></svg></button>
+    <span class="hint off" aria-hidden="true">Throw me</span>
+  </div>
+  <script src="court.js"></script>
+
+  <div class="under">
+    <p>Yeet links a Windows laptop and an Android phone over your own <span class="nb">Wi-Fi</span>. There’s no account and no server in between. It’s an early version, and some of it is still rough.</p>
+    <a class="btn" href="#get">Get Yeet</a>
+  </div>
+</header>
+
+<main>
+<section class="app wrap" id="app">
+  <h2>Try the window before you install it</h2>
+  <p class="lead">This is the app’s own interface, running in your browser on made-up messages. Reply to Maya, ring the phone, send a file.</p>
+  <div class="pair">
+    <figure><iframe class="window" src="app/" title="The Yeet window for Windows, with made-up data" loading="lazy"></iframe>
+      <figcaption>On the laptop. Nothing you do here is sent anywhere.</figcaption></figure>
+    <figure><img class="phone" src="phone.webp" width="720" height="1560" loading="lazy" alt="Yeet on an Android phone: a tennis court with the laptop connected at the far end, buttons for Send files and Send clipboard, and a list of permissions to allow or skip.">
+      <figcaption>On the phone, right after pairing. Each permission is asked for by itself, and you can skip it.</figcaption></figure>
+  </div>
+</section>
+
+<section class="score wrap" id="going">
+  <h2>How it’s going so far</h2>
+  <p class="lead">The ball is where each part has got to: over the net, on it, or still short.</p>
+  <table>
+    <thead><tr><th scope="col">What crosses</th><th scope="col">What it’s meant to do</th><th scope="col">What happens today</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Clipboard</th><td>Text and pictures, both ways. On the phone it takes one tap, or none if you switch on an extra permission.</td><td><span class="lie" style="--at:82%" aria-hidden="true"></span>Laptop to phone works on the laptop and phone it’s being built on. Phone to laptop has worked there too, but don’t count on it yet.</td></tr>
+      <tr><th scope="row">Notifications</th><td>Read, dismiss and answer them from the laptop. Login codes get a Copy button, unless Android hides the code, which version 15 and later can do.</td><td><span class="lie" style="--at:50%" aria-hidden="true"></span>Passes its tests on simulated phones. Not confirmed on a physical one.</td></tr>
+      <tr><th scope="row">Screenshots</th><td>Take one on either side and paste it on the other.</td><td><span class="lie" style="--at:50%" aria-hidden="true"></span>Passes on simulated phones. On a physical one they didn’t arrive at first, and the fix isn’t confirmed.</td></tr>
+      <tr><th scope="row">Files</th><td>Files and folders over a USB cable or your Wi-Fi, carrying on where they stopped if the link drops.</td><td><span class="lie" style="--at:27%" aria-hidden="true"></span>The roughest part. Phone to laptop isn’t working on the phone it’s being built with, and big files the other way have stalled. Keep your originals.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="reads on-court" id="reads">
+  <div class="wrap">
+    <div><h2>What Yeet can read</h2><p>An app like this gets to see a lot. Here’s all of it, and where it goes.</p></div>
+    <dl>
+      <div><dt>What you copy</dt><dd>Text and pictures on both devices. Copies that an app marks as private, like passwords, stay where they are. You can change that on the phone.</dd></div>
+      <div><dt>Your notifications</dt><dd>The app’s name and icon, the title and the text, once you allow it on the phone. You can mute an app from the laptop.</dd></div>
+      <div><dt>What you press, only if you switch it on</dt><dd>Android lets only the open app read the clipboard. To notice a copy without a tap, Yeet can use an accessibility service, which tells it what you press, the text box you’re in and which app is open. It keeps none of that and sends none of it. Skip it and you send the clipboard with one tap.</dd></div>
+      <div><dt>Your photo list</dt><dd>To spot a new screenshot, Yeet needs access to all photos. It sends screenshots, and any files you pick yourself.</dd></div>
+      <div><dt>Where it goes</dt><dd>To the device you paired, encrypted, over your own network or the cable. The app has no account, no ads and no tracking. A link you share to Yeet opens in the laptop’s browser, and other apps on the phone can use that door too. This page sets no cookies and loads nothing from anyone else.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="get on-court" id="get">
+  <div class="wrap">
+    <h2>Put it on both sides</h2>
+    <p>Both devices need to be on the same Wi-Fi, even when a cable is plugged in.</p>
+    <div class="halves">
+      <div>
+        <h3>Laptop</h3><p>Windows 10 or 11, 64-bit</p>
+        <a class="btn" href="https://github.com/sethunthunder111/yeet/releases/latest/download/Yeet-setup.exe">Download for Windows</a>
+        <ol>
+          <li>Open Yeet-setup.exe. Windows will probably say it protected your PC, because the app has no paid certificate. Press <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
+          <li>Say <strong>Yes</strong> to the admin question. It adds a firewall rule that lets in devices on your own network.</li>
+          <li>Leave the pairing code on the screen.</li>
+        </ol>
+      </div>
+      <div>
+        <h3>Phone</h3><p>Android 11 or later</p>
+        <a class="btn" href="https://github.com/sethunthunder111/yeet/releases/latest/download/Yeet.apk">Download for Android</a>
+        <ol>
+          <li>Open Yeet.apk and press <strong>Install</strong>. Android warns you about apps from outside its store. On a Samsung you may have to switch <strong>Auto Blocker</strong> off first, and back on after.</li>
+          <li>Open Yeet and scan the code on your laptop.</li>
+          <li>Go down the list and allow what you want to use.</li>
+        </ol>
+      </div>
+      <div class="net" aria-hidden="true"></div>
+    </div>
+    <p class="after">If something doesn’t arrive, open <strong>Settings</strong> on the laptop and press <strong>Show the log</strong>. It says what failed and holds no messages, copies or file names. <a href="https://github.com/sethunthunder111/yeet/issues">Tell me on GitHub</a> what you saw.</p>
+    <footer><span>Yeet, by Sethun. Open source under the <a href="https://github.com/sethunthunder111/yeet/blob/main/LICENSE">MIT licence</a>.</span><a href="#reads">Privacy</a><a href="https://github.com/sethunthunder111/yeet">Code on GitHub</a></footer>
+  </div>
+</section>
+</main>
+</body>
+</html>

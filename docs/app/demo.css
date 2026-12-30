@@ -1,0 +1,8 @@
+/* Only for the website. There is no transfer behind this window, so it shows no speed. */
+#speed,#unit{display:none}
+#score{grid-template-columns:1fr;padding:12px 18px}
+#what{font-size:15px;font-weight:600}
+@media (max-width:640px){
+  #court{display:none}
+  aside{width:100%}
+}

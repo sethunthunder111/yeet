@@ -2,6 +2,7 @@ name: Android app
 on:
   push:
     paths: [core/**, jni/**, android/**, Cargo.*, tests/**, .github/workflows/android.yml]
+  workflow_dispatch:
 permissions: {contents: read}
 concurrency: {group: "android-${{ github.sha }}"}
 jobs:
@@ -79,7 +80,7 @@ jobs:
       - if: success()
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
-          gh release view dev -R $GITHUB_REPOSITORY >/dev/null 2>&1 || gh release create dev -R $GITHUB_REPOSITORY --prerelease --target main -t "Test builds" -n "Unsigned builds and screenshots from the last test run. Use the numbered release instead."
+          gh release view dev -R $GITHUB_REPOSITORY >/dev/null 2>&1 || gh release create dev -R $GITHUB_REPOSITORY --prerelease --target main -t "Test builds" -n "Unsigned builds and screenshots from the last test run. For the real thing, take the newest numbered release."
           gh release upload dev unsigned.apk apksigner.jar -R $GITHUB_REPOSITORY --clobber
 
   use-it:
@@ -133,5 +134,5 @@ jobs:
       - if: always()
         env: {GH_TOKEN: '${{ github.token }}'}
         run: |
-          gh release view dev -R $GITHUB_REPOSITORY >/dev/null 2>&1 || gh release create dev -R $GITHUB_REPOSITORY --prerelease --target main -t "Test builds" -n "Unsigned builds and screenshots from the last test run. Use the numbered release instead."
+          gh release view dev -R $GITHUB_REPOSITORY >/dev/null 2>&1 || gh release create dev -R $GITHUB_REPOSITORY --prerelease --target main -t "Test builds" -n "Unsigned builds and screenshots from the last test run. For the real thing, take the newest numbered release."
           [ -d shots ] && tar czf android-${{ matrix.api }}-${{ matrix.part }}.tgz shots && gh release upload dev android-${{ matrix.api }}-${{ matrix.part }}.tgz -R $GITHUB_REPOSITORY --clobber
