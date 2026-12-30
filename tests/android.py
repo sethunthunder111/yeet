@@ -278,7 +278,15 @@ def sync():
         # The keyboard on the screen is the one people use. Eight presses on one of its keys, right after a copy.
         adb("settings put secure show_ime_with_hard_keyboard 1"); field(); time.sleep(3)
         wd, ht = map(int, re.findall(r"(\d+)x(\d+)", adb("wm size"))[-1]); got = {True: [], False: []}
-        text = lambda: next((x.get("text") for x in ui().iter() if "EditText" in (x.get("class") or "") and x.get("focused") == "true"), None) or ""
+        # A look at the screen can fail on a slow machine. That's not the same as letters going missing, so look again.
+        field_now = lambda: next((x for x in ui().iter() if "EditText" in (x.get("class") or "") and x.get("focused") == "true"), None)
+        def text():
+            t0 = time.time(); x = until(field_now, 12)
+            if x is None:
+                shot("6c-no-field"); print("    no field to read:", adb("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'"), "|", adb("uiautomator dump --windows /sdcard/u.xml")[:200])
+                return "unreadable"
+            if time.time() - t0 > 4: print(f"    read the field after {time.time() - t0:.0f} s")
+            return x.get("text") or ""
         for n in range(8):
             watch = n % 2 == 0
             adb(f"settings put secure enabled_accessibility_services {f'{PKG}/{PKG}.CopyWatch' if watch else chr(34) * 2}"); time.sleep(2)
