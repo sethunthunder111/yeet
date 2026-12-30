@@ -49,6 +49,8 @@ pub enum Event {
     PairFailed { why: String },
     PairCode { code: String, uri: String, seconds: u64 },
     PairClosed,
+    /// Too many wrong codes. No new one until someone asks for it with `open_pairing`.
+    PairStopped,
     Unpaired { id: String },
     /// The faster way for files stopped working. They go over the normal link again.
     RouteLost { id: String },
@@ -147,6 +149,8 @@ struct PairWindow {
 
 struct Joining {
     code: String,
+    /// How often a device may still check this code against its own.
+    checks: u32,
     host: Option<DeviceId>,
     until: Instant,
 }
@@ -198,6 +202,8 @@ struct Inner {
     /// Decisions about which connection wins are made one at a time.
     deciding: tokio::sync::Mutex<()>,
     pairing: Mutex<Option<PairWindow>>,
+    /// Tries spent since the last time a person asked for a code, over all codes shown since.
+    guesses: Mutex<u32>,
     joining: Mutex<Option<Joining>>,
     strangers: Arc<Semaphore>,
     queue: Mutex<HashMap<DeviceId, VecDeque<Arc<Outgoing>>>>,
@@ -225,6 +231,10 @@ pub struct Engine {
 
 const PAIR_SECONDS: u64 = 300;
 const PAIR_TRIES: u32 = 5;
+/// After this many, a fresh code would only give someone nearby more to guess at.
+const PAIR_GUESSES: u32 = 15;
+/// The other side of a typed code learns whether its own guess was right each time, so that's limited too.
+const JOIN_CHECKS: u32 = 5;
 // Each ping wakes a sleeping phone, so not too often. Broken links are mostly noticed sooner, on use.
 const PING_EVERY: Duration = Duration::from_secs(25);
 const DEAD_AFTER: Duration = Duration::from_secs(65);
@@ -269,6 +279,7 @@ impl Engine {
             sessions: Default::default(),
             deciding: Default::default(),
             pairing: Default::default(),
+            guesses: Default::default(),
             joining: Default::default(),
             strangers: Arc::new(Semaphore::new(24)),
             queue: Default::default(),
@@ -314,8 +325,13 @@ impl Engine {
         *self.inner.out_dir.write().unwrap() = p;
     }
 
-    /// Show a code. Replaces any code that was showing.
+    /// Show a code because a person asked for one. Replaces any code that was showing.
     pub fn open_pairing(&self) {
+        *self.inner.guesses.lock().unwrap() = 0;
+        self.renew_pairing();
+    }
+    /// Show a fresh code because the last one ran out. Wrong tries so far still count.
+    pub fn renew_pairing(&self) {
         self.inner.new_code();
         self.inner.kick.notify_waiters();
     }
@@ -340,7 +356,7 @@ impl Engine {
     }
     fn join(&self, code: String, host: Option<DeviceId>, addrs: Vec<SocketAddr>) {
         let until = Instant::now() + Duration::from_secs(40);
-        *self.inner.joining.lock().unwrap() = Some(Joining { code, host, until });
+        *self.inner.joining.lock().unwrap() = Some(Joining { code, checks: JOIN_CHECKS, host, until });
         self.rt().spawn(join_loop(self.inner.clone(), addrs, until));
     }
 
@@ -497,6 +513,9 @@ impl Inner {
     }
 
     fn new_code(&self) {
+        if *self.guesses.lock().unwrap() >= PAIR_GUESSES {
+            return self.stop_pairing();
+        }
         let n = u64::from_be_bytes(random::<8>()) % 1_000_000;
         let code = format!("{n:06}");
         let until = Instant::now() + Duration::from_secs(PAIR_SECONDS);
@@ -504,6 +523,12 @@ impl Inner {
         let addrs: Vec<String> = discovery::local_ips().iter().take(5).map(|a| format!("{a}:{}", self.port)).collect();
         let uri = format!("yeet://pair?v=1&c={code}&f={}&a={}", self.id.id, addrs.join(","));
         self.emit(Event::PairCode { code, uri, seconds: PAIR_SECONDS });
+    }
+
+    fn stop_pairing(&self) {
+        if self.pairing.lock().unwrap().take().is_some() {
+            self.emit(Event::PairStopped);
+        }
     }
 
     /// Spend one try. None when there is no open code.
@@ -518,6 +543,12 @@ impl Inner {
             *w = None;
             return None;
         }
+        let mut g = self.guesses.lock().unwrap();
+        if *g >= PAIR_GUESSES {
+            p.tries = 0;
+            return None;
+        }
+        *g += 1;
         p.tries -= 1;
         Some(p.code.clone())
     }
@@ -1448,7 +1479,7 @@ impl Inner {
             Err(e) => {
                 let spent = {
                     let w = self.pairing.lock().unwrap();
-                    w.as_ref().is_some_and(|p| p.tries == 0)
+                    w.as_ref().is_some_and(|p| p.tries == 0) || (w.is_some() && *self.guesses.lock().unwrap() >= PAIR_GUESSES)
                 };
                 if e.kind() == io::ErrorKind::PermissionDenied {
                     self.emit(Event::PairFailed { why: e.to_string() });
@@ -1470,7 +1501,11 @@ impl Inner {
                 _ => return Err(other("not pairing")),
             }
         };
-        let r = pairing::join(&mut s, &code, &self.id.id, &host, &self.my_name()).await;
+        let may_check = || {
+            let mut j = self.joining.lock().unwrap();
+            j.as_mut().filter(|j| j.until == mine && j.checks > 0).map(|j| j.checks -= 1).is_some()
+        };
+        let r = pairing::join(&mut s, &code, may_check, &self.id.id, &host, &self.my_name()).await;
         match r {
             Ok(name) => {
                 if self.joining.lock().unwrap().take_if(|j| j.until == mine).is_none() {
@@ -1681,5 +1716,76 @@ async fn seek_loop(i: Arc<Inner>, udp: Option<Arc<UdpSocket>>) {
             _ = tokio::time::sleep(Duration::from_secs(wait)) => {}
             _ = i.kick.notified() => { quiet = 0; tokio::time::sleep(Duration::from_millis(250)).await; }
         }
+    }
+}
+
+#[cfg(test)]
+mod typed_codes {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn device(role: Role, port: u16) -> (Engine, mpsc::Receiver<Event>) {
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let d = std::env::temp_dir().join(format!("yeet-typed-{}-{port}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cfg = Config { data_dir: d.join("data"), out_dir: d.join("in"), name: format!("{role:?}"), role, port };
+        (Engine::start(cfg, Arc::new(move |e, _| drop(tx.lock().unwrap().send(e)))).unwrap(), rx)
+    }
+    fn wait<T>(rx: &mpsc::Receiver<Event>, secs: u64, mut f: impl FnMut(Event) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(secs);
+        loop {
+            if let Some(t) = f(rx.recv_timeout(end.saturating_duration_since(Instant::now())).expect("nothing came")) {
+                return t;
+            }
+        }
+    }
+
+    #[test]
+    fn the_right_one_pairs() {
+        let ((l, lr), (p, pr)) = (device(Role::Desktop, 47911), device(Role::Phone, 47912));
+        l.open_pairing();
+        let code = wait(&lr, 5, |e| if let Event::PairCode { code, .. } = e { Some(code) } else { None });
+        p.join(code, None, vec![([127, 0, 0, 1], 47911).into()]);
+        wait(&pr, 15, |e| matches!(e, Event::Paired { .. }).then_some(()));
+        wait(&lr, 15, |e| matches!(e, Event::Paired { .. }).then_some(()));
+    }
+
+    /// Something that answers for the laptop, takes our proof (enough to test one guess) and hangs up, again and again.
+    #[test]
+    fn whoever_answers_gets_only_a_few_guesses() {
+        let (p, pr) = device(Role::Phone, 47913);
+        let proofs = Arc::new(AtomicU64::new(0));
+        let d = std::env::temp_dir().join(format!("yeet-thief-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let tls = Tls::new(Arc::new(Identity::load_or_create(&d).unwrap())).unwrap();
+        let seen = proofs.clone();
+        p.rt().spawn(async move {
+            let l = TcpListener::bind("127.0.0.1:47914").await.unwrap();
+            while let Ok((tcp, _)) = l.accept().await {
+                let (tls, seen) = (tls.clone(), seen.clone());
+                tokio::spawn(async move {
+                    let (mut s, _) = tls.accept(tcp).await?;
+                    while let Ok(f) = proto::read(&mut s, true).await {
+                        match f.msg {
+                            // Any valid point does as an answer, so send theirs back as the other side's.
+                            Msg::PairA { pake, .. } => proto::write(&mut s, &Msg::PairB { pake: format!("42{}", &pake[2..]) }.into()).await?,
+                            Msg::PairProofA { .. } => {
+                                seen.fetch_add(1, Relaxed);
+                                return Ok(());
+                            }
+                            _ => {}
+                        }
+                    }
+                    io::Result::Ok(())
+                });
+            }
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        p.join("123456".into(), None, vec![([127, 0, 0, 1], 47914).into()]);
+        let why = wait(&pr, 38, |e| if let Event::PairFailed { why } = e { Some(why) } else { None });
+        assert!(why.starts_with("too many tries"), "{why}");
+        assert_eq!(proofs.load(Relaxed), JOIN_CHECKS as u64);
     }
 }

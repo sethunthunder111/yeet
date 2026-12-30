@@ -69,6 +69,8 @@ struct Live {
     battery: HashMap<String, (u64, bool)>,
     code: Option<Value>,
     pair_error: Option<String>,
+    /// Too many wrong codes, so none is shown until someone presses for it.
+    pair_stopped: bool,
     clip: Option<Value>,
     ringing: bool,
     /// How file data travels right now, if not over the shared network.
@@ -171,7 +173,7 @@ impl Shared {
             .collect();
         json!({
             "peers": peers, "notes": l.notes, "icons": l.icons, "transfers": l.transfers, "code": l.code,
-            "pair_error": l.pair_error, "clip": l.clip, "ringing": l.ringing, "route": l.route, "tips": [&l.cable_why, &l.spot_why], "phone_net": l.phone_net, "check": l.check, "settings": self.settings(),
+            "pair_error": l.pair_error, "pair_stopped": l.pair_stopped, "clip": l.clip, "ringing": l.ringing, "route": l.route, "tips": [&l.cable_why, &l.spot_why], "phone_net": l.phone_net, "check": l.check, "settings": self.settings(),
         })
     }
     fn push_clip(&self, c: Clip) -> bool {
@@ -576,7 +578,7 @@ fn run_check(h: AppHandle, s: App) -> Result<(), String> {
         d.rest = None;
         drop(d);
         phone_log(&s);
-        say_check(&h, &s, "Done. Press Show the log and send me that file.");
+        say_check(&h, &s, "Done. Press Show the log to read it.");
         trail(&s, "---- check done");
     });
     Ok(())
@@ -734,8 +736,18 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
             l.code = Some(json!({"code": code, "qr": dots, "until": now() + seconds * 1000}));
         }
         Event::PairClosed => s.live.lock().unwrap().code = None,
+        Event::PairStopped => {
+            let mut l = s.live.lock().unwrap();
+            l.code = None;
+            l.pair_error = None;
+            l.pair_stopped = true;
+        }
         Event::PairFailed { why } => s.live.lock().unwrap().pair_error = Some(why),
-        Event::Paired { .. } => s.live.lock().unwrap().pair_error = None,
+        Event::Paired { .. } => {
+            let mut l = s.live.lock().unwrap();
+            l.pair_error = None;
+            l.pair_stopped = false;
+        }
         Event::Offline { id } => {
             let mut l = s.live.lock().unwrap();
             l.battery.remove(&id);
@@ -1027,9 +1039,20 @@ fn state(s: State<App>) -> Value {
     s.state()
 }
 #[tauri::command]
-fn pair(h: AppHandle, s: State<App>, on: bool) {
-    s.live.lock().unwrap().pair_error = None;
-    if on {
+fn pair(h: AppHandle, s: State<App>, on: bool, auto: Option<bool>) {
+    let auto = auto == Some(true);
+    {
+        let mut l = s.live.lock().unwrap();
+        // Only a person may ask again after too many wrong codes, not the window by itself.
+        if on && auto && l.pair_stopped {
+            return;
+        }
+        l.pair_error = None;
+        l.pair_stopped = false;
+    }
+    if on && auto {
+        s.e().renew_pairing();
+    } else if on {
         s.e().open_pairing();
     } else {
         s.e().close_pairing();

@@ -19,7 +19,7 @@ const label = (t) => t.files > 1 ? `${t.name} and ${t.files - 1} more` : t.name 
 const phone = () => S.peers.find((p) => p.online) || S.peers[0];
 
 function court() {
-  const p = phone(), pairing = !!S.code;
+  const p = phone(), stopped = !S.code && !!S.pair_stopped, pairing = !!S.code || stopped;
   $("court").classList.toggle("away", !p || !p.online);
   $("phone").textContent = p ? p.name : "No phone yet";
   $("phone-line").textContent = !p ? "Pair it once and it stays paired" : !p.online ? "Looking for it on your Wi-Fi" : S.route ? `Files go over the ${S.route}` : p.battery == null ? "Connected" : `${p.battery}% battery${p.charging ? ", charging" : ""}`;
@@ -31,7 +31,10 @@ function court() {
   $("choose").disabled = $("clip").disabled = !p?.online;
   $("drop").textContent = p?.online ? "Drop files here" : p ? "Waiting" : "";
   $("cancel").hidden = !p;
-  if (pairing) {
+  $("again").hidden = !stopped;
+  for (const i of ["qr", "pair-or", "digits", "pair-error"]) $(i).toggleAttribute("hidden", stopped);
+  $("pair-say").textContent = stopped ? "Too many wrong codes, so Yeet stopped showing them. If that wasn't you, someone nearby may be guessing." : "Open Yeet on your phone and scan this.";
+  if (S.code) {
     $("digits").textContent = S.code.code.replace(/(...)(...)/, "$1 $2");
     $("pair-error").textContent = S.pair_error === "wrong code" ? "Wrong code. Try this one." : S.pair_error || "";
     const q = S.code.qr;
@@ -169,18 +172,19 @@ for (const b of document.querySelectorAll("nav button")) b.onclick = () => { tab
 $("choose").onclick = () => call("choose");
 $("clip").onclick = () => call("send_clipboard");
 $("ring").onclick = () => call("ring", { on: !S.ringing });
+$("again").onclick = () => call("pair", { on: true });
 $("cancel").onclick = () => call("pair", { on: false });
 addEventListener("resize", roll);
 addEventListener("contextmenu", (e) => { if (!e.target.closest("input,article p")) e.preventDefault(); });
 setInterval(() => S && tab === "notes" && !$("notes").contains(document.activeElement) && notes(), 6e4);
 
 (async () => {
-  await listen("state", (e) => { const had = S?.peers.length; S = e.payload; if (had && !S.peers.length && !S.code) call("pair", { on: true }); draw(); });
+  await listen("state", (e) => { const had = S?.peers.length; S = e.payload; if (had && !S.peers.length && !S.code) call("pair", { on: true, auto: true }); draw(); });
   await listen("transfer", (e) => S && flight(e.payload));
   await listen("drag", (e) => { ball.drag = e.payload > 0; $("court").classList.toggle("dragging", ball.drag); $("drop").textContent = ball.drag ? (e.payload === 1 ? "Let go to send" : `Let go to send ${e.payload}`) : "Drop files here"; roll(); });
   await listen("oops", (e) => oops(e.payload));
   S = await invoke("state"); draw(); roll();
   // Nothing paired: go straight to the code, and keep a live one on screen.
-  const keep = () => { if (!S.peers.length && (!S.code || S.code.until < Date.now() + 3000)) call("pair", { on: true }); else if (S.code && S.code.until < Date.now()) call("pair", { on: false }); };
+  const keep = () => { if (!S.peers.length && !S.pair_stopped && (!S.code || S.code.until < Date.now() + 3000)) call("pair", { on: true, auto: true }); else if (S.code && S.code.until < Date.now()) call("pair", { on: false }); };
   keep(); setInterval(keep, 5000);
 })();

@@ -216,6 +216,42 @@ fn wrong_code_is_refused_and_burns_tries() {
     assert!(l.e().peers().is_empty() && p.e().peers().is_empty());
 }
 
+/// Someone on the same network tries code after code, as fast as they can, from a new identity each time.
+#[test]
+fn guessing_ends_until_a_person_asks_for_a_new_code() {
+    let l = Dev::new(Role::Desktop);
+    let (mut code, _) = l.code();
+    let (mut codes, mut refused) = (1, 0);
+    let end = Instant::now() + Duration::from_secs(40);
+    let p = Dev::new(Role::Phone);
+    loop {
+        assert!(Instant::now() < end, "it never stopped");
+        let uri = format!("yeet://pair?v=1&c={}&f={}&a=127.0.0.1:{}", if code == "000000" { "111111" } else { "000000" }, l.e().id(), l.port);
+        p.e().join_uri(&uri).unwrap();
+        p.wait(10, "refusal", |e, _| matches!(e, Event::PairFailed { .. }).then_some(()));
+        refused += 1;
+        std::thread::sleep(Duration::from_millis(50));
+        let mut stopped = false;
+        while let Ok((e, _)) = l.rx.try_recv() {
+            match e {
+                Event::PairCode { code: c, .. } => (code, codes) = (c, codes + 1),
+                Event::PairStopped => stopped = true,
+                _ => {}
+            }
+        }
+        if stopped {
+            break;
+        }
+    }
+    assert!(codes <= 3 && refused <= 15, "{codes} codes, {refused} tries");
+    // A code that renews itself brings no new tries. Only a person asking does.
+    l.e().renew_pairing();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!l.rx.try_iter().any(|(e, _)| matches!(e, Event::PairCode { .. })), "a new code came by itself");
+    let q = Dev::new(Role::Phone);
+    join(&l, &q, l.port);
+}
+
 #[test]
 fn qr_for_another_laptop_is_refused() {
     // The code is right but the certificate isn't the one in the QR code.

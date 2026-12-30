@@ -37,15 +37,7 @@ pub struct Spot {
 }
 
 pub fn word(n: usize) -> String {
-    let mut h = blake3::Hasher::new();
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    h.update(&t.to_le_bytes());
-    // The standard library seeds this from the system's random source.
-    use std::hash::{BuildHasher, Hasher};
-    for _ in 0..4 {
-        h.update(&std::collections::hash_map::RandomState::new().build_hasher().finish().to_le_bytes());
-    }
-    h.finalize().to_hex()[..n].to_string()
+    yeet_core::proto::hex(&yeet_core::proto::random::<32>())[..n].to_string()
 }
 
 #[cfg(windows)]
