@@ -690,9 +690,10 @@ def debugging():
     print("    the button:", there, "| in front:", adb("dumpsys activity activities | grep -m1 -E 'topResumedActivity|ResumedActivity'"), "|", [n.get("text") for n in ui().iter() if n.get("text")][:12])
     check("the button opens developer options", "ettings" in adb("dumpsys activity activities | grep -m1 -E 'topResumedActivity|ResumedActivity'"))
     if "adb_wifi_enabled=1" not in adb("settings list global | grep adb_wifi"): print("    wireless debugging won't stay on:", adb("settings get global adb_wifi_enabled"))
-    for _ in range(14):
+    for k in range(40):
         if (p := find("^Wireless debugging$")): break
-        adb("input swipe 500 1700 500 500 250"); time.sleep(.8)
+        # Slowly down, then slowly back up: a fast swipe can fly past it.
+        adb("input swipe 500 1600 500 800 700" if k < 20 else "input swipe 500 800 500 1600 700"); time.sleep(.6)
     if p: adb(f"input tap {p[0]} {p[1]}"); time.sleep(2.5)
     shot("44-wireless-debugging"); tap("Pair device with pairing code", 8); time.sleep(3); shot("45-code")
     t = " ".join(n.get("text") or "" for n in ui().iter()); code = re.search(r"\b(\d{6})\b", t); at = re.search(r"\d+\.\d+\.\d+\.\d+:(\d+)", t)
@@ -703,6 +704,10 @@ def debugging():
         sh("forward", f"tcp:{at[1]}", f"tcp:{at[1]}")
         adb("cmd statusbar expand-notifications"); time.sleep(2.5); shot("46-notification"); tap("^Type the code$", 8); time.sleep(1.5); adb(f"input text {code[1]}"); time.sleep(1); shot("47-typed")
         t0 = time.time(); (adb("input keyevent 66") if not tap("^Send$", 3) else 0); e = h.body("adb_code", 10, t0)
+        if not e:
+            print("    after typing:", [n.get("text") for n in ui().iter() if n.get("text")][:40], adb("dumpsys notification --noredact | grep 'android.title'"))
+            adb("cmd statusbar collapse"); time.sleep(1); adb("cmd statusbar expand-notifications"); time.sleep(4); tap("^Type the code$", 12); time.sleep(4); adb(f"input text {code[1]}"); time.sleep(3); shot("47-typed-again")
+            t0 = time.time(); (adb("input keyevent 66") if not tap("^Send$", 6) else 0); e = h.body("adb_code", 15, t0)
         check("the code gets to the laptop", e and e["body"]["code"] == code[1] and str(e["body"]["port"]) == at[1], e and {**e["body"], "code": "..."})
         if e:
             r = do("pair", port=e["body"]["port"], code=e["body"]["code"]); h.tell({"k": "adb_paired", "ok": r["ok"], "why": r["said"]}); check("the phone knows this laptop now", r["ok"], f"{r['said']} {said()}")
