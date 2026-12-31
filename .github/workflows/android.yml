@@ -126,7 +126,7 @@ jobs:
           echo no | avdmanager create avd -n t -k "$I" -d pixel_5
           wait; df -h / | tail -1
           sed -i '/dataPartition/d' $ANDROID_AVD_HOME/t.avd/config.ini; echo "disk.dataPartition.size=6G" >> $ANDROID_AVD_HOME/t.avd/config.ini
-          nohup emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 2 > emu.log 2>&1 &
+          nohup emulator -avd t -ports 5580,5581 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 2 > emu.log 2>&1 &
           for i in $(seq 100); do
             [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null)" = 1 ] && echo "up after $((i*2))s" && exit 0
             kill -0 $! 2>/dev/null || break

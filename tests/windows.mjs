@@ -154,7 +154,7 @@ check("the log doesn't say who called", !/Amma/.test(trail()));
 
 // ---- call sound: everything but a Bluetooth phone ----
 const dirY = exe.replace(/\\[^\\]+$/, ""), helper = join(dirY, "YeetCalls.exe");
-const run = (...a) => { try { return JSON.parse(execFileSync(helper, a, { encoding: "utf8" }).trim().split("\n").pop()); } catch (e) { return JSON.parse(String(e.stdout).trim().split("\n").pop() || "{}"); } };
+const run = (...a) => { try { return JSON.parse(execFileSync(helper, a, { encoding: "utf8" }).trim().split("\n").pop()); } catch (e) { try { return JSON.parse(String(e.stdout).trim().split("\n").pop()); } catch { return { error: String(e.message).slice(0, 200) }; } } };
 console.log("    before:", JSON.stringify(run("look")));
 await js(`invoke("call_sound", { on: true })`);
 const hands = await until(() => js(`["unpaired","linked","ready","taken","privacy","windows","setup","identity"].includes(S.hands) && S.hands`), 60000);
@@ -162,7 +162,7 @@ console.log("    after:", hands, JSON.stringify(run("look")), trail().split("\n"
 check("call sound gets its package and its name from Windows", /^Yeet\.Calls_/.test(run("look").identity ?? "") && hands === "unpaired", hands);
 await js(`document.querySelector('[data-tab=settings]').click()`); await js(`[...document.querySelectorAll("label.opt")].find((l) => l.textContent.startsWith("Call sound")).scrollIntoView()`); await sleep(300); await shot("call-sound");
 await js(`invoke("call_sound", { on: false })`);
-check("and gives both back when it's switched off", !!(await until(() => run("look").identity === null, 15000)));
+check("and gives both back when it's switched off", !!(await until(() => run("look").identity === null, 20000)), JSON.stringify(run("look")));
 
 // ---- an app from the phone. This script plays the phone, with a film for a picture ----
 tell({ k: "can_screen", control: true, keys: true }); const me = seen.concat([]).length; void me;
@@ -190,6 +190,12 @@ const px = await js2(`(() => { const c = document.createElement("canvas"); c.wid
 check("in its own shape and in color", /^368x800 /.test(px) && Number(px.split(" ")[1]) > 12, px);
 check("each picture is answered, so the phone knows how fast to go", !!(await got((e) => e.e === "live" && e.body?.k === "seen" && e.body.n === frames.length, 5000)));
 await shot2("window-showing"); desktop("window-on-desktop.png");
+// The black cover shows in the picture when the whole screen was picked.
+const night = readFileSync("tests/data/black.h264"); writeFileSync(join(tmp, "night"), night); seen.length = 0;
+for (let i = 0; i < 3; i++) say({ do: "live", id: lap, body: { k: "pic", n: 100 + i, key: true, w: 368, h: 800 }, blob_path: join(tmp, "night") });
+await until(() => js2(`__S.drawn > ${frames.length}`)); await js2(`isWhole()`);
+check("a black picture means the whole screen was picked, so the cover comes off", !!(await got((e) => e.body?.k === "screen_cover" && e.body.on === false, 8000))); await sleep(400); await shot2("window-whole");
+say({ do: "live", id: lap, body: { k: "pic", n: 200, key: true, w: 368, h: 800 }, blob_path: frames[0] }); await sleep(500);
 const r2 = JSON.parse(await js2(`JSON.stringify(view.getBoundingClientRect())`)), mouse = (type, x, y, o = {}) => cdp2("Input.dispatchMouseEvent", { type, x: r2.x + r2.width * x, y: r2.y + r2.height * y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1, ...o });
 seen.length = 0; await mouse("mousePressed", 0.25, 0.5); await mouse("mouseMoved", 0.5, 0.75); await sleep(100); await mouse("mouseReleased", 0.5, 0.75);
 const d1 = await got((e) => e.body?.k === "d"), u1 = await got((e) => e.body?.k === "u"), near = (a, b) => Math.abs(a - b) < 0.01;

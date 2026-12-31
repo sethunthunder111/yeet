@@ -131,6 +131,8 @@ impl Cable {
     fn to(target: u16) -> Self {
         use std::{io::*, net::*};
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        // A cable holds little. This one would grow to megabytes, and count as our delay.
+        socket2::SockRef::from(&l).set_recv_buffer_size(64 << 10).unwrap();
         let c = Cable { port: l.local_addr().unwrap().port(), up: Arc::new(true.into()), moved: Default::default(), slow: Default::default(), rate: Default::default(), socks: Default::default() };
         let (up, moved, socks, slow, rate) = (c.up.clone(), c.moved.clone(), c.socks.clone(), c.slow.clone(), c.rate.clone());
         let due = [Arc::new(Mutex::new(Instant::now())), Arc::new(Mutex::new(Instant::now()))];

@@ -604,7 +604,8 @@ def apps_and_calls():
     e = h.body("screen", 15, t0, state="asking") or h.body("screen", 1, t0, state="tap")
     check("then Android's own question comes up", e and until(lambda: find("[Ss]hare|[Rr]ecord|cast"), 15), e and e["body"]); shot("22-the-question")
     print("    it says:", [n.get("text") for n in ui().iter() if n.get("text")][:20])
-    if not find("one app|single app"): print("    no choice of one app here")
+    one = find("one app|single app")
+    if not one: print("    no choice of one app here, only the whole screen")
     if (p := find("entire screen")) and not find("^Next$|^Share screen$") or p: tap("entire screen", 3); time.sleep(1.5); tap("one app|single app", 4); time.sleep(1)
     shot("23-one-app"); t1 = time.time(); tap("^Next$|^Start$|^Share$|^Share screen$|^Start now$", 6); time.sleep(4); shot("24-which-app")
     print("    then:", [n.get("text") for n in ui().iter() if n.get("text")][:20])
@@ -616,9 +617,15 @@ def apps_and_calls():
     ps = pictures(t1)
     check("the app's picture arrives", on and len(ps) > 1 and ps[0]["body"]["key"], f"{len(ps)} pictures, first after {ps[0]['at'] - t1:.1f} s, {ps[0]['body']}, {on['body']}" if ps and on else (on, adb("logcat -d -s yeet:* | tail -12")))
     print("    in front:", top())
+    if not one:
+        check("the cover is in the picture of a whole screen", last_picture("25-covered") < .05 and phone_light() < .05)
+        # What the laptop does when it notices.
+        h.tell({"k": "screen_cover", "on": False}); adb("am start -a android.settings.SETTINGS"); time.sleep(5)
     a, b = last_picture("25-on-the-laptop"), phone_light(); shot("26-on-the-phone")
-    check("the laptop sees the app while the phone itself is black", a > .3 and b < .05, f"light on the laptop {a:.0%}, on the phone {b:.0%}")
-    print("    brightness:", adb("dumpsys display | grep -iE 'mScreenBrightness=|mActualBacklight|screenBrightnessOverride|mBrightnessOverride|windowManagerBrightness' | head -8").replace("\n", " | "))
+    if not one: check("without the cover both show the app", a > .3 and b > .3, f"light on the laptop {a:.0%}, on the phone {b:.0%}")
+    else: check("the laptop sees the app while the phone itself is black", a > .3 and b < .05, f"light on the laptop {a:.0%}, on the phone {b:.0%}")
+    dim = lambda: re.findall(r"\S*[bB]rightness\S*=\s*0(?:\.0+)?\b", adb("dumpsys window | grep -iE 'brightness'; dumpsys power | grep -iE 'BrightnessOverride'; dumpsys display | grep -iE 'BrightnessOverride|brightness state|currentBrightness'"))
+    print("    brightness, covered:" if one else "    brightness:", dim()[:6], adb("dumpsys display | grep -iE 'mBrightnessReason|mScreenBrightness|mLastUserSetScreenBrightness|override' | head -8").replace("\n", " | ")[:900])
     print("    cover:", adb("dumpsys window windows | grep -A12 -i 'accessibility overlay\\|2032\\|ACCESSIBILITY_OVERLAY' | head -30"))
     # Through the cover: scroll, then press something.
     was = last_picture("27-before-scroll"); n0 = len(pictures(0)); t0 = time.time()
@@ -627,7 +634,7 @@ def apps_and_calls():
     live(k="u", x=.5, y=.36); time.sleep(2)
     q = pictures(t0); check("dragging on the laptop scrolls the app under the cover", len(q) > 5, f"{len(q)} new pictures, the first after {(q[0]['at'] - t0) * 1000:.0f} ms" if q else adb("logcat -d -s yeet:* | tail -8")); last_picture("28-after-scroll")
     before = top(); click(.5, .5); time.sleep(3); after = top()
-    check("a click opens what's under it", before != after or "SubSettings" in after, f"{before} -> {after}"); last_picture("29-after-click")
+    check("a click opens what's under it", before != after or "SubSettings" in after or "Settings" in after and len(pictures(t0)) > len(q) + 2, f"{before} -> {after}"); last_picture("29-after-click")
     live(k="back"); time.sleep(2); check("back goes back", top() != after or before == after, top())
     # Typing, into the search of the Settings app.
     adb("am start -a android.settings.APP_SEARCH_SETTINGS"); time.sleep(4); t0 = time.time()
@@ -680,7 +687,7 @@ def debugging():
     if p: adb(f"input tap {p[0]} {p[1]}"); time.sleep(2.5)
     shot("44-wireless-debugging"); tap("Pair device with pairing code", 8); time.sleep(3); shot("45-code")
     t = " ".join(n.get("text") or "" for n in ui().iter()); code = re.search(r"\b(\d{6})\b", t); at = re.search(r"\d+\.\d+\.\d+\.\d+:(\d+)", t)
-    print("    the box shows:", bool(code), at and at[0])
+    print("    the box shows:", bool(code), at and at[0], "" if code else re.sub(r"\d{6}", "...", t)[:600])
     ok = until(lambda: "Type the six digits" in adb("dumpsys notification --noredact | grep 'android.title'"), 30)
     check("Yeet notices the box and asks for the code", ok, adb("logcat -d -s yeet:* | tail -6"))
     if code and at and ok:

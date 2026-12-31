@@ -57,7 +57,7 @@ function isWhole() {
   if (++looked < 3) return void setTimeout(isWhole, 500);
   S.whole = true; invoke("screen_dark", { on: false, keep: false }); buttons();
   invoke("screen_said", { text: "whole screen shared, so no cover" });
-  note("You're showing the whole screen, so the phone stays lit. Press Another app and pick one app to darken it.", 10000);
+  note("You're showing the whole screen, so the phone stays lit. If your phone offers to share one app, press Another app and pick that to darken it.", 10000);
 }
 
 // ---- the mouse. The wheel is a finger that drags and lets go ----
