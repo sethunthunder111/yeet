@@ -644,7 +644,7 @@ def apps_and_calls():
     print("    how it went:", "\n      ".join(adb("logcat -d -s yeet:* | grep -E 'screen|control' | tail -14").splitlines()))
     h.tell({"k": "screen_cover", "on": False}); time.sleep(2); check("the cover comes off on request", phone_light() > .2, f"{phone_light():.0%}")
     h.tell({"k": "screen_cover", "on": True}); time.sleep(1.5); t0 = time.time(); adb("input keyevent 26")
-    off = h.body("screen", 10, t0, state="off"); print("    after the power button:", off and off["body"])
+    off = h.body("screen", 10, t0, state="off"); check("the power button ends it, as the cover says", off, off and off["body"])
     adb("input keyevent 224; wm dismiss-keyguard"); time.sleep(2)
     if not off: h.tell({"k": "screen_stop"}); off = h.body("screen", 8, t0, state="off")
     time.sleep(1.5); check("when it ends, the cover is gone and nothing keeps showing", off and phone_light() > .1 and not adb(f"dumpsys media_projection | grep -i {PKG}"), f"{phone_light():.0%} {adb('dumpsys media_projection | tail -5')}"); shot("31-after")

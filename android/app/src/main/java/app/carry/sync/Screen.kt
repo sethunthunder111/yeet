@@ -109,6 +109,7 @@ object Screen {
         }.onFailure { Trail.add("screen: ${it.javaClass.simpleName} ${it.message?.take(80)}"); return@post stop("This phone couldn't start its video encoder") }
         running = true
         app.getSystemService(DisplayManager::class.java).registerDisplayListener(turned, h)
+        app.registerReceiver(dark, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF))
         LinkService.instance?.streaming(true)
         Control.instance?.begin()
         if (cover) Control.instance?.cover(true)
@@ -116,6 +117,11 @@ object Screen {
         say("on")
         open()
         h.postDelayed(::pace, 2000)
+    }
+
+    /** The cover says the power button ends it. Without a lock on the phone Android wouldn't do that by itself. */
+    private val dark = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { h.post { if (running) stop("The phone's screen was switched off") } }
     }
 
     /** The phone was turned. In older Androids nothing else says so. */
@@ -255,6 +261,7 @@ object Screen {
         val p = mp
         mp = null
         if (p == null && !running) { if (why.isNotEmpty()) say("off", why); return }
+        if (running) runCatching { app.unregisterReceiver(dark) }
         running = false
         linked = false
         Control.instance?.end()
