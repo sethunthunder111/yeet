@@ -6,4 +6,6 @@
     <string name="process_text">Copy to laptop</string>
     <string name="copy_watch_name">Yeet copy sync</string>
     <string name="copy_watch_what">Sends what you copy to your laptop, so you never open the app for it. Android tells it what you press, the text box you are in and which app is open, and that is how it notices a copy. It reads the clipboard after a copy and when you switch apps. It keeps none of the rest and sends it nowhere.</string>
+    <string name="control_name">Yeet control</string>
+    <string name="control_what">Lets your laptop tap, swipe and type on this phone, only while you are showing it an app. Android asks you each time before anything is shown. Yeet can not read your screen through this. It also darkens the phone\'s screen if you want that.</string>
 </resources>

@@ -695,3 +695,101 @@ fn a_screenshot_survives_a_slow_link_and_a_lost_one() {
         assert!(!matches!(&e, Event::App { body, .. } if body["k"] == "clip"), "came twice");
     }
 }
+
+impl Dev {
+    fn live(&self) {
+        self.wait(10, "live", |e, _| matches!(e, Event::LiveOn { .. }).then_some(()))
+    }
+    fn seen(&self, secs: u64) -> (serde_json::Value, usize) {
+        self.wait(secs, "something live", |e, b| match e {
+            Event::Live { body, .. } => Some((body.clone(), b.len())),
+            _ => None,
+        })
+    }
+}
+
+#[test]
+fn the_live_connection_opens_from_either_side_and_ends_with_the_pairing() {
+    let (l, p) = paired_via(None);
+    let (li, pi) = (l.e().id().to_string(), p.e().id().to_string());
+    for from_laptop in [true, false] {
+        if from_laptop { l.e().open_live(&pi) } else { p.e().open_live(&li) }
+        l.live();
+        p.live();
+        assert!(p.e().send_live(&li, json!({"k": "pic", "key": true}), noise(1, 200_000)));
+        assert_eq!(l.seen(5), (json!({"k": "pic", "key": true}), 200_000));
+        for n in 0..300 {
+            assert!(l.e().send_live(&pi, json!({"n": n}), vec![]), "a press got lost");
+        }
+        for n in 0..300 {
+            assert_eq!(p.seen(5).0["n"], n);
+        }
+    }
+    // Longer than a still picture and a resting mouse take to look like a dead line.
+    std::thread::sleep(Duration::from_secs(11));
+    assert!(l.e().send_live(&pi, json!({"still": "there"}), vec![]));
+    assert_eq!(p.seen(5).0["still"], "there");
+    l.e().unpair(&pi);
+    p.wait(10, "live off", |e, _| matches!(e, Event::LiveOff { .. }).then_some(()));
+    assert!(!p.e().send_live(&li, json!({}), vec![]));
+}
+
+#[test]
+fn pictures_never_queue_up_on_a_slow_link() {
+    let l = Dev::new(Role::Desktop);
+    let c = Cable::to(l.port);
+    let p = Dev::new(Role::Phone);
+    join(&l, &p, c.port);
+    let li = l.e().id().to_string();
+    p.e().open_live(&li);
+    l.live();
+    p.live();
+    c.rate.store(400_000, SeqCst);
+    // Four times what fits through.
+    let begun = Instant::now();
+    let (mut sent, mut last) = (0, 0u64);
+    while begun.elapsed() < Duration::from_secs(6) {
+        let at = begun.elapsed().as_millis() as u64;
+        if p.e().send_live(&li, json!({"at": at}), vec![7; 20_000]) {
+            sent += 1;
+            last = at;
+        }
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    let mut late = vec![];
+    while late.last().is_none_or(|x: &(u64, u64)| x.0 != last) {
+        let (b, _) = l.seen(10);
+        late.push((b["at"].as_u64().unwrap(), begun.elapsed().as_millis() as u64));
+    }
+    assert_eq!(late.len(), sent);
+    let after = begun.elapsed().as_millis() as u64 - last;
+    println!("{sent} pictures in 6 s, the last one {after} ms behind");
+    assert!(sent > 60 && after < 1800, "{sent} sent, {after} ms behind");
+}
+
+#[test]
+fn the_live_connection_moves_to_the_faster_way() {
+    let l = Dev::new(Role::Desktop);
+    let (slow, fast) = (Cable::to(l.port), Cable::to(l.port));
+    let p = Dev::new(Role::Phone);
+    join(&l, &p, slow.port);
+    let li = l.e().id().to_string();
+    p.e().open_live(&li);
+    l.live();
+    p.live();
+    p.e().set_fast(&li, Some(([127, 0, 0, 1], fast.port).into()));
+    p.e().open_live(&li);
+    l.live();
+    p.live();
+    let was = fast.moved.load(SeqCst);
+    assert!(p.e().send_live(&li, json!({}), noise(3, 300_000)));
+    assert_eq!(l.seen(5).1, 300_000);
+    assert!(fast.moved.load(SeqCst) - was >= 300_000);
+    // Back again when the hotspot goes away.
+    fast.up.store(false, SeqCst);
+    p.e().clear_fast(&li);
+    p.e().open_live(&li);
+    l.live();
+    assert!(p.e().send_live(&li, json!({"back": 1}), vec![]));
+    assert_eq!(l.seen(5).0["back"], 1);
+}

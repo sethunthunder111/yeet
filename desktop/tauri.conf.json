@@ -3,7 +3,9 @@
   "productName": "Yeet",
   "mainBinaryName": "Yeet",
   "identifier": "app.carry.sync",
-  "build": { "frontendDist": "ui" },
+  "build": {
+    "frontendDist": "ui"
+  },
   "app": {
     "withGlobalTauri": true,
     "windows": [],
@@ -13,13 +15,31 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico", "icons/icon.png"],
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
     "publisher": "Sethun",
     "shortDescription": "Files, clipboard and notifications between your laptop and phone",
     "windows": {
-      "webviewInstallMode": { "type": "downloadBootstrapper" },
-      "nsis": { "installMode": "perMachine", "installerHooks": "installer.nsh", "installerIcon": "icons/icon.ico" }
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "installer.nsh",
+        "installerIcon": "icons/icon.ico"
+      }
+    },
+    "resources": {
+      "parts/YeetCalls.exe": "YeetCalls.exe",
+      "parts/calls/YeetCalls.msix": "calls/YeetCalls.msix",
+      "parts/calls/YeetCalls.cer": "calls/YeetCalls.cer"
     }
   }
 }

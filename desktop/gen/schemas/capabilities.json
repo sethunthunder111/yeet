@@ -1,1 +1,1 @@
-{"main":{"identifier":"main","description":"The one window may listen to events and call the app's own commands.","local":true,"windows":["main"],"permissions":["core:event:default"]}}
+{"main":{"identifier":"main","description":"Both windows may listen to events and call the app's own commands.","local":true,"windows":["main","screen"],"permissions":["core:event:default"]}}

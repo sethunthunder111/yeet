@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Windows lets only an app with a package act as a phone's hands-free set. This package holds no program:
+     it gives YeetCalls.exe, where the installer put it, a name Windows knows. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:uap13="http://schemas.microsoft.com/appx/manifest/uap/windows10/13"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap10 uap13 rescap">
+  <Identity Name="Yeet.Calls" Publisher="CN=Yeet calls" Version="0.0.0.0" ProcessorArchitecture="x64"/>
+  <Properties>
+    <DisplayName>Yeet calls</DisplayName>
+    <PublisherDisplayName>Yeet</PublisherDisplayName>
+    <Description>Lets Yeet play your phone's calls through this laptop, over Bluetooth.</Description>
+    <Logo>Images\logo.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+  <Resources><Resource Language="en-us"/></Resources>
+  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
+  <Capabilities>
+    <uap:Capability Name="phoneCall"/>
+    <rescap:Capability Name="runFullTrust"/>
+    <rescap:Capability Name="phoneLineTransportManagement"/>
+    <rescap:Capability Name="unvirtualizedResources"/>
+  </Capabilities>
+  <Applications>
+    <Application Id="Calls" Executable="YeetCalls.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements AppListEntry="none" DisplayName="Yeet calls" Description="Your phone's calls on this laptop" BackgroundColor="transparent" Square150x150Logo="Images\logo.png" Square44x44Logo="Images\logo.png"/>
+      <Extensions>
+        <!-- Without this, asking for the hands-free role seems to work and does nothing. -->
+        <uap13:Extension Category="windows.phoneCallActivation"/>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

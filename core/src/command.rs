@@ -36,6 +36,9 @@ pub fn run(e: &Engine, cmd: &Value, blob: Vec<u8>) -> io::Result<Value> {
             e.set_cable(&s("id"), std::sync::Arc::new(f));
             Ok(Value::Null)
         }
+        "live_open" => Ok({ e.open_live(&s("id")); Value::Null }),
+        "live_close" => Ok({ e.close_live(&s("id")); Value::Null }),
+        "live" => Ok(json!(e.send_live(&s("id"), cmd["body"].clone(), blob))),
         "stop" => Ok({ e.stop_transfer(&s("id")); Value::Null }),
         "send" => {
             let mut v = Vec::new();

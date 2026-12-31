@@ -17,7 +17,7 @@ pub enum Press {
 }
 
 #[cfg(windows)]
-pub use win::{clear, register, show, show_plain};
+pub use win::{call, clear, register, show, show_plain};
 
 #[cfg(windows)]
 mod win {
@@ -109,6 +109,37 @@ mod win {
         Ok(())
     }
 
+    /// Rings and stays until it's answered here, there, or over. `on`: "answer", "end", or none for a click on it.
+    pub fn call(key: &str, who: &str, what: &str, app: &str, answer: bool, end: bool, on: impl Fn(Option<&'static str>) + Send + 'static) -> windows::core::Result<()> {
+        let mut b = String::new();
+        if answer {
+            b += r#"<action content="Answer" arguments="answer" hint-buttonStyle="Success"/>"#;
+        }
+        if end {
+            b += r#"<action content="Decline" arguments="end" hint-buttonStyle="Critical"/>"#;
+        }
+        if b.is_empty() {
+            b += r#"<action content="Dismiss" arguments="dismiss" activationType="system"/>"#;
+        }
+        let xml = format!(
+            r#"<toast launch="open" scenario="incomingCall" useButtonStyle="true"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text><text placement="attribution">{}</text></binding></visual><actions>{b}</actions><audio src="ms-winsoundevent:Notification.Looping.Call" loop="true"/></toast>"#,
+            esc(who), esc(what), esc(app)
+        );
+        let doc = XmlDocument::new()?;
+        doc.LoadXml(&HSTRING::from(xml))?;
+        let n = ToastNotification::CreateToastNotification(&doc)?;
+        n.SetTag(&tag(key))?;
+        n.SetGroup(&HSTRING::from("phone"))?;
+        n.Activated(&TypedEventHandler::new(move |_, a: windows::core::Ref<windows::core::IInspectable>| {
+            let arg = a.as_ref().and_then(|a| a.cast::<ToastActivatedEventArgs>().ok()).and_then(|a| a.Arguments().ok()).map(|a| a.to_string()).unwrap_or_default();
+            on(match arg.as_str() { "answer" => Some("answer"), "end" => Some("end"), _ => None });
+            Ok(())
+        }))?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))?.Show(&n)?;
+        LIVE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key.into(), n);
+        Ok(())
+    }
+
     pub fn show_plain(title: &str, text: &str, on: impl Fn() + Send + 'static) {
         let t = Toast { key: "yeet", app: "Yeet", title, text, icon: None, reply: false, code: None };
         let _ = show(&t, move |_| on());
@@ -136,3 +167,7 @@ pub fn show(t: &Toast, _: impl Fn(Press) + Send + 'static) -> Result<(), std::co
 pub fn show_plain(_: &str, _: &str, _: impl Fn() + Send + 'static) {}
 #[cfg(not(windows))]
 pub fn clear(_: &str) {}
+#[cfg(not(windows))]
+pub fn call(_: &str, _: &str, _: &str, _: &str, _: bool, _: bool, _: impl Fn(Option<&'static str>) + Send + 'static) -> Result<(), std::convert::Infallible> {
+    Ok(())
+}

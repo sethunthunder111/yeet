@@ -35,6 +35,7 @@ class LinkService : Service() {
         private const val LINK = "link"
         private const val FILES = "files"
         private const val COPIES = "copies"
+        const val CODE = "code"
 
         fun start(c: Context) {
             // Refused only in rare background moments; the next start works.
@@ -68,6 +69,7 @@ class LinkService : Service() {
         super.onCreate()
         nm.createNotificationChannel(NotificationChannel(LINK, "Connection", NotificationManager.IMPORTANCE_MIN))
         nm.createNotificationChannel(NotificationChannel(COPIES, "Copies that stay on your phone", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CODE, "Showing apps on the laptop", NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(FILES, "Files from your laptop", NotificationManager.IMPORTANCE_DEFAULT))
         startForeground(1, card(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         instance = this
@@ -92,6 +94,8 @@ class LinkService : Service() {
 
     override fun onDestroy() {
         instance = null
+        Screen.stop("Yeet was ended on the phone")
+        streaming(false)
         Direct.leave()
         shots.end()
         unregisterReceiver(charge)
@@ -121,6 +125,14 @@ class LinkService : Service() {
     private var shown = 0L
     private var wasMoving = false
 
+    private var quick: WifiManager.WifiLock? = null
+
+    /** While an app is shown, answers from the Wi-Fi must not wait for its little naps. */
+    fun streaming(on: Boolean) = Link.main.post {
+        runCatching { quick?.release() }; quick = null
+        if (on) quick = applicationContext.getSystemService(WifiManager::class.java).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "yeet:screen").apply { setReferenceCounted(false); acquire() }
+    }
+
     /** Full Wi-Fi speed and an awake CPU, only while files move. */
     fun moving(on: Boolean) {
         if (on != wasMoving) {
@@ -131,6 +143,12 @@ class LinkService : Service() {
             shown = System.currentTimeMillis()
             show()
         }
+    }
+
+    /** The laptop asked to set up app windows. The steps are in the app. */
+    fun invite() {
+        nm.notify(8, Notification.Builder(this, CODE).setSmallIcon(R.drawable.ic_ball).setContentTitle("Set up the debugging way").setContentText("Tap for the two steps on this phone.")
+            .setAutoCancel(true).setTimeoutAfter(600_000).setContentIntent(PendingIntent.getActivity(this, 8, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)).build())
     }
 
     /** Silent, but not a secret: a skipped copy looks like a broken app otherwise. */

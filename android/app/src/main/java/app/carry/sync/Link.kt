@@ -125,10 +125,10 @@ object Link {
 
     private fun handle(e: JSONObject, blob: ByteArray?) {
         when (e.getString("e")) {
-            "online" -> { Trail.add("laptop connected, phone on ${Net.full()}"); refresh(); tellNet(); LinkService.instance?.sendBattery(true); offerDirect(); Cable.offer() }
+            "online" -> { Trail.add("laptop connected, phone on ${Net.full()}"); refresh(); tellNet(); LinkService.instance?.sendBattery(true); offerDirect(); Cable.offer(); Calls.begin(); Screen.offer() }
             "route_lost" -> if (Cable.on) Cable.lost("no answer over it") else Direct.lost("no answer over it")
             "offline", "unpaired" -> {
-                Trail.add(e.getString("e")); Cable.end(e.getString("id")); refresh()
+                Trail.add(e.getString("e")); Mirror.done(); Cable.end(e.getString("id")); refresh()
                 main.postDelayed({ if (!online) Direct.leave() }, 20_000)
             }
             "paired" -> { main.post { pairing = false; pairError = null }; refresh() }
@@ -157,6 +157,15 @@ object Link {
             "cable_check" -> m.optJSONArray("names")?.let { a -> Cable.check((0 until minOf(a.length(), 5)).map { a.optString(it) }) }
             "cable_off" -> Cable.end(from)
             "direct_off" -> main.post { Direct.leave() }
+            "screen_want" -> Screen.want(from, m.optBoolean("cover"))
+            "screen_stop" -> Screen.stop("Closed on the laptop")
+            "screen_cover" -> Screen.cover(m.optBoolean("on"))
+            "apps_want" -> Mirror.apps(m.optString("have"))
+            "adb_want" -> Mirror.want()
+            "adb_setup" -> { Mirror.begin(); LinkService.instance?.invite() }
+            "adb_paired" -> Mirror.paired(m.optBoolean("ok"), m.optString("why").take(200))
+            "adb_done" -> Mirror.done()
+            "call_do" -> Calls.press(m.getString("id"), m.getString("act"))
             "ring" -> Ringer.set(m.optBoolean("on"))
         }
     }

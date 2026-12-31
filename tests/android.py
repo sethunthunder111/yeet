@@ -552,7 +552,162 @@ def update():
     check("a file still goes to it", e and e["state"] == "done", mbps(e))
 
 
-{"sync": sync, "files": files, "update": update}[PART]()
+def apps_and_calls():
+    PIC = W + "/live.h264"
+    me = h.got(lambda e: e.get("e") == "online")["id"]
+    def pictures(since): return [e for e in list(h.seen) if e.get("e") == "live" and e["at"] >= since and e["body"].get("k") == "pic"]
+    def last_picture(name):
+        """The newest picture as the laptop would show it: size, how much of it is light, and its middle."""
+        f = f"{OUT}/{name}.png"
+        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", PIC, "-update", "1", f], capture_output=True, text=True, timeout=120)
+        if not os.path.exists(f): print("    ffmpeg:", r.stderr[-300:]); return 0
+        d = subprocess.run(["ffmpeg", "-v", "error", "-i", f, "-vf", "scale=48:96,format=gray", "-f", "rawvideo", "-"], capture_output=True).stdout
+        return sum(b > 60 for b in d) / max(len(d), 1)
+    def phone_light():
+        d = subprocess.run("adb exec-out screencap -p | ffmpeg -v error -i - -vf scale=48:96,format=gray -f rawvideo -", shell=True, capture_output=True).stdout
+        return sum(b > 60 for b in d) / max(len(d), 1)
+    live = lambda **m: h.say(do="live", id=me, body=m)
+    def click(x, y): live(k="d", x=x, y=y); time.sleep(.12); live(k="u", x=x, y=y)
+    top = lambda: adb("dumpsys activity activities | grep -m1 -E 'topResumedActivity|ResumedActivity'")
+
+    # ---- calls ----
+    if "telephony" in adb("pm list features | grep 'android.hardware.telephony$'"):
+        t0 = time.time(); sh("emu", "gsm", "call", "5551234"); time.sleep(4)
+        e = h.body("call", 3, t0, id="phone")
+        check("without the permission a phone call isn't taken for ours to answer", not e, e)
+        sh("emu", "gsm", "cancel", "5551234"); time.sleep(2)
+        t0 = time.time(); adb(f"pm grant {PKG} android.permission.READ_PHONE_STATE; pm grant {PKG} android.permission.ANSWER_PHONE_CALLS; am start -n {PKG}/.MainActivity"); time.sleep(3)
+        h.say(do="nudge"); adb("cmd connectivity airplane-mode enable"); h.got(lambda e: e.get("e") == "offline", 90, t0); adb("cmd connectivity airplane-mode disable")
+        check("the phone says it can take calls once allowed", h.body("can_call", 60, t0, on=True), [e["body"] for e in h.seen if (e.get("body") or {}).get("k") == "can_call"][-2:]); time.sleep(3)
+        t0 = time.time(); sh("emu", "gsm", "call", "5551234")
+        e = h.got(lambda e: (b := e.get("body") or {}).get("k") == "call" and b.get("state") == "ringing" and re.sub(r"\D", "", b.get("who", "")).endswith("5551234"), 15, t0)
+        check("a ringing phone shows on the laptop, with who it is", e, f"{e['at'] - t0:.1f} s, {e['body']}" if e else [x["body"] for x in h.seen if (x.get("body") or {}).get("k") == "call"])
+        shot("20-ringing"); t0 = time.time(); h.tell({"k": "call_do", "id": "phone", "act": "answer"})
+        e = h.body("call", 10, t0, state="talking")
+        check("answering from the laptop picks it up", e and until(lambda: "mCallState=2" in adb("dumpsys telephony.registry | grep mCallState"), 6), f"{e['at'] - t0:.1f} s" if e else h.body("call_no", 1, t0))
+        time.sleep(2); shot("21-in-a-call"); t0 = time.time(); h.tell({"k": "call_do", "id": "phone", "act": "end"})
+        check("hanging up from the laptop ends it", h.body("call", 10, t0, state="none") and until(lambda: "mCallState=0" in adb("dumpsys telephony.registry | grep -m1 mCallState"), 6))
+        time.sleep(3); t0 = time.time(); sh("emu", "gsm", "call", "5559876"); h.body("call", 15, t0, state="ringing"); time.sleep(1)
+        t0 = time.time(); h.tell({"k": "call_do", "id": "phone", "act": "end"})
+        check("declining from the laptop", h.body("call", 10, t0, state="none"))
+        check("a call isn't also sent as an ordinary notification", not any((e.get("body") or {}).get("k") == "notif" and "555" in e["body"]["title"] + e["body"]["text"] and "issed" not in str(e["body"]) for e in h.seen))
+        sh("emu", "gsm", "cancel", "5559876"); time.sleep(2)
+    else: print("    this emulator has no phone in it")
+
+    # ---- an app on the laptop, Android's own way ----
+    if os.path.exists(PIC): os.remove(PIC)
+    adb(f"settings put secure enabled_accessibility_services {PKG}/{PKG}.Control; settings put secure accessibility_enabled 1"); time.sleep(3)
+    adb("input keyevent 3"); time.sleep(1)
+    adb("input keyevent 26"); time.sleep(2); t0 = time.time(); h.tell({"k": "screen_want", "cover": True})
+    check("a dark phone is told to be unlocked first", h.body("screen", 8, t0, state="unlock"))
+    adb("input keyevent 224; wm dismiss-keyguard"); 
+    e = h.body("screen", 15, t0, state="asking") or h.body("screen", 1, t0, state="tap")
+    check("then Android's own question comes up", e and until(lambda: find("[Ss]hare|[Rr]ecord|cast"), 15), e and e["body"]); shot("22-the-question")
+    print("    it says:", [n.get("text") for n in ui().iter() if n.get("text")][:20])
+    if not find("one app|single app"): print("    no choice of one app here")
+    if (p := find("entire screen")) and not find("^Next$|^Share screen$") or p: tap("entire screen", 3); time.sleep(1.5); tap("one app|single app", 4); time.sleep(1)
+    shot("23-one-app"); t1 = time.time(); tap("^Next$|^Start$|^Share$|^Share screen$|^Start now$", 6); time.sleep(4); shot("24-which-app")
+    print("    then:", [n.get("text") for n in ui().iter() if n.get("text")][:20])
+    p = find("^Settings$")
+    if not p: adb("input swipe 500 1800 500 900 400"); time.sleep(1.5); p = find("^Settings$")
+    if p: adb(f"input tap {p[0]} {p[1]}")
+    # Looking at the screen for this test switches every accessibility service off for a moment. No more looking from here.
+    on = h.body("screen", 15, t1, state="on"); time.sleep(6)
+    ps = pictures(t1)
+    check("the app's picture arrives", on and len(ps) > 1 and ps[0]["body"]["key"], f"{len(ps)} pictures, first after {ps[0]['at'] - t1:.1f} s, {ps[0]['body']}, {on['body']}" if ps and on else (on, adb("logcat -d -s yeet:* | tail -12")))
+    print("    in front:", top())
+    a, b = last_picture("25-on-the-laptop"), phone_light(); shot("26-on-the-phone")
+    check("the laptop sees the app while the phone itself is black", a > .3 and b < .05, f"light on the laptop {a:.0%}, on the phone {b:.0%}")
+    print("    brightness:", adb("dumpsys display | grep -iE 'mScreenBrightness=|mActualBacklight|screenBrightnessOverride|mBrightnessOverride|windowManagerBrightness' | head -8").replace("\n", " | "))
+    print("    cover:", adb("dumpsys window windows | grep -A12 -i 'accessibility overlay\\|2032\\|ACCESSIBILITY_OVERLAY' | head -30"))
+    # Through the cover: scroll, then press something.
+    was = last_picture("27-before-scroll"); n0 = len(pictures(0)); t0 = time.time()
+    live(k="d", x=.5, y=.75)
+    for i in range(20): live(k="m", x=.5, y=.75 - i * .02); time.sleep(.016)
+    live(k="u", x=.5, y=.36); time.sleep(2)
+    q = pictures(t0); check("dragging on the laptop scrolls the app under the cover", len(q) > 5, f"{len(q)} new pictures, the first after {(q[0]['at'] - t0) * 1000:.0f} ms" if q else adb("logcat -d -s yeet:* | tail -8")); last_picture("28-after-scroll")
+    before = top(); click(.5, .5); time.sleep(3); after = top()
+    check("a click opens what's under it", before != after or "SubSettings" in after, f"{before} -> {after}"); last_picture("29-after-click")
+    live(k="back"); time.sleep(2); check("back goes back", top() != after or before == after, top())
+    # Typing, into the search of the Settings app.
+    adb("am start -a android.settings.APP_SEARCH_SETTINGS"); time.sleep(4); t0 = time.time()
+    live(k="text", t="hello from ලැප්ටොප්"); time.sleep(1.5); live(k="key", code=67, meta=0); time.sleep(2); last_picture("30-typed")
+    typed = [n.get("text") for n in ui().iter() if "EditText" in (n.get("class") or "")]
+    check("typing on the laptop lands in the phone's text box, in any script", any("hello from" in (t or "") for t in typed), typed); time.sleep(4)
+    print("    how it went:", "\n      ".join(adb("logcat -d -s yeet:* | grep -E 'screen|control' | tail -14").splitlines()))
+    h.tell({"k": "screen_cover", "on": False}); time.sleep(2); check("the cover comes off on request", phone_light() > .2, f"{phone_light():.0%}")
+    h.tell({"k": "screen_cover", "on": True}); time.sleep(1.5); t0 = time.time(); adb("input keyevent 26")
+    off = h.body("screen", 10, t0, state="off"); print("    after the power button:", off and off["body"])
+    adb("input keyevent 224; wm dismiss-keyguard"); time.sleep(2)
+    if not off: h.tell({"k": "screen_stop"}); off = h.body("screen", 8, t0, state="off")
+    time.sleep(1.5); check("when it ends, the cover is gone and nothing keeps showing", off and phone_light() > .1 and not adb(f"dumpsys media_projection | grep -i {PKG}"), f"{phone_light():.0%} {adb('dumpsys media_projection | tail -5')}"); shot("31-after")
+    t0 = time.time(); h.tell({"k": "screen_want", "cover": True}); h.body("screen", 10, t0, state="asking"); time.sleep(2); tap("^Cancel$", 8)
+    check("a no on the phone is a no", h.body("screen", 10, t0, state="off"), "")
+
+
+def debugging():
+    """The debugging way, with the real scrcpy on this side and the same code the Windows app runs."""
+    me = h.got(lambda e: e.get("e") == "online")["id"]
+    def do(act, s=60, **c):
+        t0 = time.time(); h.say(do="mirror", act=act, id=me, **c); e = h.got(lambda e: e.get("e") == "mirror" and e["act"] == act, s, t0)
+        return e or {"ok": False, "said": "no answer"}
+    said = lambda n=6: [e["text"] for e in h.seen if e.get("e") == "said"][-n:]
+    t0 = time.time(); h.tell({"k": "apps_want", "have": ""}); e = h.body("apps", 25, t0)
+    check("the phone lists its apps with pictures", e and any(a["pkg"] == "com.android.settings" for a in e["body"]["list"]) and e["blob_len"] == sum(a["len"] for a in e["body"]["list"]), f"{len(e['body']['list'])} apps, {e['blob_len'] // 1000} KB, {e['at'] - t0:.1f} s" if e else "")
+    if e: t0 = time.time(); h.tell({"k": "apps_want", "have": e["body"]["tag"]}); check("and doesn't send the same list twice", not h.body("apps", 6, t0))
+    displays = lambda: adb("dumpsys display | grep -c 'uniqueId \\\"virtual:com.android.shell'")
+    # The emulator counts as a phone on a cable.
+    if os.environ.get("YEET_CABLE") == "1":
+        r = do("open", app="com.android.settings", name="Settings"); check("on a cable, an app opens in its own window", r["ok"], f"{r['said']} {said()}")
+        time.sleep(10); subprocess.run(f"import -window root {OUT}/40-app-window.png", shell=True)
+        d = adb("dumpsys activity displays | grep -E 'Display #|displayId=|topResumedActivity|mFocusedApp' | head -20"); print("   ", d.replace("\n", "\n    ")[:1500])
+        state = adb("dumpsys display | grep -m3 -E 'mScreenState=|mState=|state (ON|OFF)'"); print("    phone's screen:", state.replace("\n", " | ")[:400])
+        o = [e for e in h.seen if e.get("e") == "mirror"][-1]
+        check("the app is on a screen of its own", "scrcpy" in adb("dumpsys display | grep -i scrcpy | head -2"), said(8))
+        r = do("open", app="com.google.android.contacts", name="Contacts"); time.sleep(10); subprocess.run(f"import -window root {OUT}/41-two-windows.png", shell=True)
+        r = do("end"); check("two at once, and all gone at the end", len(r.get("open", [])) == 0 and until(lambda: "scrcpy" not in adb("dumpsys display | grep -i 'scrcpy'"), 10), r)
+        return
+    r = do("reach"); check("with debugging off, it says so", not r["ok"] and r["said"] == "debugging", r)
+    # A person's steps on the phone.
+    h.tell({"k": "adb_setup"}); time.sleep(1); check("the phone gets an invitation to the steps", "debugging way" in adb("dumpsys notification --noredact | grep 'android.title'"))
+    adb("settings put global development_settings_enabled 1; settings put global adb_wifi_enabled 1"); time.sleep(3); shot("42-allow-this-network")
+    tap("Always allow", 4); tap("^Allow$", 4); time.sleep(2)
+    adb(f"am start -n {PKG}/.MainActivity"); time.sleep(2); shot("43-steps"); tap("Open developer options", 10); time.sleep(3)
+    if "adb_wifi_enabled=1" not in adb("settings list global | grep adb_wifi"): print("    wireless debugging won't stay on:", adb("settings get global adb_wifi_enabled"))
+    for _ in range(14):
+        if (p := find("^Wireless debugging$")): break
+        adb("input swipe 500 1700 500 500 250"); time.sleep(.8)
+    if p: adb(f"input tap {p[0]} {p[1]}"); time.sleep(2.5)
+    shot("44-wireless-debugging"); tap("Pair device with pairing code", 8); time.sleep(3); shot("45-code")
+    t = " ".join(n.get("text") or "" for n in ui().iter()); code = re.search(r"\b(\d{6})\b", t); at = re.search(r"\d+\.\d+\.\d+\.\d+:(\d+)", t)
+    print("    the box shows:", bool(code), at and at[0])
+    ok = until(lambda: "Type the six digits" in adb("dumpsys notification --noredact | grep 'android.title'"), 30)
+    check("Yeet notices the box and asks for the code", ok, adb("logcat -d -s yeet:* | tail -6"))
+    if code and at and ok:
+        sh("forward", f"tcp:{at[1]}", f"tcp:{at[1]}")
+        adb("cmd statusbar expand-notifications"); time.sleep(2.5); shot("46-notification"); tap("^Type the code$", 8); time.sleep(1.5); adb(f"input text {code[1]}"); time.sleep(1); shot("47-typed")
+        t0 = time.time(); (adb("input keyevent 66") if not tap("^Send$", 3) else 0); e = h.body("adb_code", 10, t0)
+        check("the code gets to the laptop", e and e["body"]["code"] == code[1] and str(e["body"]["port"]) == at[1], e and {**e["body"], "code": "..."})
+        if e:
+            r = do("pair", port=e["body"]["port"], code=e["body"]["code"]); h.tell({"k": "adb_paired", "ok": r["ok"], "why": r["said"]}); check("the phone knows this laptop now", r["ok"], f"{r['said']} {said()}")
+        adb("cmd statusbar collapse; input keyevent 4")
+        # Only this test needs a way through the emulator's own network.
+        def bridge(t0):
+            e = h.got(lambda e: (b := e.get("body") or {}).get("k") == "adb" and b.get("port"), 20, t0)
+            if e: sh("forward", f"tcp:{e['body']['port']}", f"tcp:{e['body']['port']}")
+        def through(act, **c):
+            threading.Thread(target=bridge, args=(time.time(),), daemon=True).start(); return do(act, **c)
+        r = through("open", app="com.android.settings", name="Settings"); check("over the network, an app opens in its own window", r["ok"], f"{r['said']} {said()}")
+        time.sleep(10); subprocess.run(f"import -window root {OUT}/48-over-the-network.png", shell=True); check("and stays open", any(e.get("e") == "windows" for e in h.seen) and "scrcpy" in adb("dumpsys display | grep -i scrcpy | head -1"), said(8))
+        r = through("switch", on=True); check("Yeet may switch debugging itself, once allowed", r["ok"] and "granted=true" in adb(f"dumpsys package {PKG} | grep WRITE_SECURE_SETTINGS"), r)
+        do("close", app="com.android.settings"); adb("settings put global adb_wifi_enabled 0"); time.sleep(24)
+        r = through("open", app="com.android.settings", name="Settings"); check("then it switches it on when an app opens", r["ok"], f"{r['said']} {said()}")
+        time.sleep(4); do("close", app="com.android.settings"); check("and off after the last one closes", until(lambda: adb("settings get global adb_wifi_enabled") == "0", 40), said(8))
+        do("end")
+    print("    phone:", "\n      ".join(adb("logcat -d -s yeet:* | grep windows | tail -14").splitlines()))
+
+
+{"sync": sync, "files": files, "update": update, "apps": apps_and_calls, "debug": debugging, "cable-debug": debugging}[PART]()
 
 crash = sh("logcat", "-d", "-b", "crash").stdout
 check("no crashes", PKG not in crash, "\n" + crash[-3000:] if PKG in crash else "")

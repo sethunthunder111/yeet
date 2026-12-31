@@ -137,10 +137,94 @@ await js(`document.querySelector("#settings").scrollTop = 1e6`); await sleep(400
 check("the phone's log is in the laptop's", /Yeet test phone\r?\n\s+line two/.test(trail()), trail().split("\n").slice(-30).join(" | "));
 clearInterval(phone);
 
+// ---- calls ----
+tell({ k: "can_call", on: true, bt: "Galaxy A06" });
+tell({ k: "call", id: "phone", state: "ringing", who: "Amma", app: "Phone", answer: true, end: true });
+check("a call rings on the laptop", !!(await until(() => js(`!$("call").hidden && $("caller").textContent === "Amma" && !$("answer").hidden`))) && !!(await until(() => ps("[void][Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]; @([Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('app.carry.sync') | ? {$_.Content.GetXml() -match 'incomingCall'}).Count") === "1")));
+await sleep(600); await shot("call"); desktop("call-desktop.png");
+seen.length = 0; await js(`$("answer").click()`);
+check("Answer reaches the phone", !!(await got((e) => e.body?.k === "call_do" && e.body.act === "answer" && e.body.id === "phone")));
+tell({ k: "call", id: "phone", state: "talking", who: "Amma", app: "Phone", answer: true, end: true });
+check("then it's a call going on, and the ringing is gone", !!(await until(() => js(`$("answer").hidden && $("hang").textContent === "Hang up" && /0:0\\d/.test($("call-line").textContent)`))));
+await shot("talking"); await js(`$("hang").click()`);
+check("Hang up reaches the phone", !!(await got((e) => e.body?.k === "call_do" && e.body.act === "end")));
+tell({ k: "call", id: "phone", state: "none" });
+check("and it goes away when it's over", !!(await until(() => js(`$("call").hidden`))));
+check("the log doesn't say who called", !/Amma/.test(trail()));
+
+// ---- call sound: everything but a Bluetooth phone ----
+const dirY = exe.replace(/\\[^\\]+$/, ""), helper = join(dirY, "YeetCalls.exe");
+const run = (...a) => { try { return JSON.parse(execFileSync(helper, a, { encoding: "utf8" }).trim().split("\n").pop()); } catch (e) { return JSON.parse(String(e.stdout).trim().split("\n").pop() || "{}"); } };
+console.log("    before:", JSON.stringify(run("look")));
+await js(`invoke("call_sound", { on: true })`);
+const hands = await until(() => js(`["unpaired","linked","ready","taken","privacy","windows","setup","identity"].includes(S.hands) && S.hands`), 60000);
+console.log("    after:", hands, JSON.stringify(run("look")), trail().split("\n").filter((l) => /call sound|calls:/.test(l)).join(" | "));
+check("call sound gets its package and its name from Windows", /^Yeet\.Calls_/.test(run("look").identity ?? "") && hands === "unpaired", hands);
+await js(`document.querySelector('[data-tab=settings]').click()`); await js(`[...document.querySelectorAll("label.opt")].find((l) => l.textContent.startsWith("Call sound")).scrollIntoView()`); await sleep(300); await shot("call-sound");
+await js(`invoke("call_sound", { on: false })`);
+check("and gives both back when it's switched off", !!(await until(() => run("look").identity === null, 15000)));
+
+// ---- an app from the phone. This script plays the phone, with a film for a picture ----
+tell({ k: "can_screen", control: true, keys: true }); const me = seen.concat([]).length; void me;
+const film = readFileSync("tests/data/picture.h264"), cuts = [];
+for (let i = 0; i + 4 < film.length; i++) if (!film[i] && !film[i + 1] && !film[i + 2] && film[i + 3] === 1 && (film[i + 4] & 31) === 9) cuts.push(i);
+const frames = cuts.map((c, i) => { const f = join(tmp, `f${i}`); writeFileSync(f, film.subarray(c, cuts[i + 1])); return f; });
+await js(`document.querySelector('[data-tab=apps]').click()`); await until(() => js(`S.screen`)); await sleep(300); await shot("apps");
+seen.length = 0; await js(`[...document.querySelectorAll("#apps button")].find((b) => b.textContent === "Show an app").click()`);
+const want = await got((e) => e.body?.k === "screen_want"); check("the phone is asked, and told to go dark", want?.body.cover === true);
+const p2 = await until(async () => (await (await fetch("http://127.0.0.1:9333/json")).json()).find((p) => /screen\.html/.test(p.url)), 20000);
+check("a window for the phone opens", !!p2);
+const w2 = new WebSocket(p2.webSocketDebuggerUrl); await new Promise((r) => (w2.onopen = r));
+let n2 = 0; const wait2 = new Map(); w2.onmessage = (m) => { const d = JSON.parse(m.data); wait2.get(d.id)?.(d.result); };
+const cdp2 = (method, params = {}) => new Promise((r) => { wait2.set(++n2, r); w2.send(JSON.stringify({ id: n2, method, params })); });
+const js2 = async (expression) => (await cdp2("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result?.value;
+const shot2 = async (name) => writeFileSync(join(out, name + ".png"), Buffer.from((await cdp2("Page.captureScreenshot")).data, "base64"));
+await until(() => js2(`document.readyState === "complete" && !!window.__S`)); await sleep(1500); await shot2("window-asking");
+const id = (await js(`S.peers[0].id`)), lap = await (async () => { say({ do: "status" }); return (await got((e) => e.ok?.peers)).ok.peers[0].id; })(); void id;
+say({ do: "live_open", id: lap }); check("the picture gets a connection of its own", !!(await got((e) => e.e === "live_on", 10000)));
+tell({ k: "screen", state: "on", control: true, keys: true }); await sleep(300);
+frames.forEach((f, i) => setTimeout(() => say({ do: "live", id: lap, body: { k: "pic", n: i + 1, key: i === 0, w: 368, h: 800 }, blob_path: f }), i * 60));
+const drawn = await until(() => js2(`__S.drawn >= ${frames.length} && __S.drawn`), 10000);
+check("the phone's picture is drawn", !!drawn, `${await js2("__S.drawn")} of ${frames.length}, ${trail().split("\n").filter((l) => /screen:/.test(l)).slice(-4).join(" | ")}`);
+const px = await js2(`(() => { const c = document.createElement("canvas"); c.width = 368; c.height = 800; const x = c.getContext("2d"); x.drawImage(view, 0, 0); const d = x.getImageData(0, 0, 368, 800).data; let s = new Set(); for (let i = 0; i < d.length; i += 4096) s.add(d[i] >> 5 | (d[i+1] >> 5) << 3 | (d[i+2] >> 5) << 6); return view.width + "x" + view.height + " " + s.size; })()`);
+check("in its own shape and in color", /^368x800 /.test(px) && Number(px.split(" ")[1]) > 12, px);
+check("each picture is answered, so the phone knows how fast to go", !!(await got((e) => e.e === "live" && e.body?.k === "seen" && e.body.n === frames.length, 5000)));
+await shot2("window-showing"); desktop("window-on-desktop.png");
+const r2 = JSON.parse(await js2(`JSON.stringify(view.getBoundingClientRect())`)), mouse = (type, x, y, o = {}) => cdp2("Input.dispatchMouseEvent", { type, x: r2.x + r2.width * x, y: r2.y + r2.height * y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1, ...o });
+seen.length = 0; await mouse("mousePressed", 0.25, 0.5); await mouse("mouseMoved", 0.5, 0.75); await sleep(100); await mouse("mouseReleased", 0.5, 0.75);
+const d1 = await got((e) => e.body?.k === "d"), u1 = await got((e) => e.body?.k === "u"), near = (a, b) => Math.abs(a - b) < 0.01;
+check("the mouse becomes a finger, in the right place", d1 && u1 && near(d1.body.x, 0.25) && near(d1.body.y, 0.5) && near(u1.body.x, 0.5) && near(u1.body.y, 0.75), JSON.stringify([d1?.body, u1?.body]));
+seen.length = 0; await mouse("mouseWheel", 0.5, 0.5, { deltaX: 0, deltaY: 120, button: "none", buttons: 0 }); await sleep(500);
+check("the wheel drags and lets go", ["d", "m", "u"].every((k) => seen.some((e) => e.body?.k === k)) && seen.find((e) => e.body?.k === "m").body.y < 0.5, JSON.stringify(seen.map((e) => e.body)).slice(0, 200));
+seen.length = 0; await cdp2("Input.insertText", { text: "හෙලෝ hi" }); await cdp2("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+check("typing goes to the phone", !!(await got((e) => e.body?.k === "text" && e.body.t === "හෙලෝ hi")) && !!(await got((e) => e.body?.k === "key" && e.body.code === 66)));
+tell({ k: "screen", state: "off", why: "It was ended on the phone" });
+check("the window says when it's over", !!(await until(() => js2(`!$("say").hidden && /ended on the phone/.test($("text").textContent)`)))); await shot2("window-over");
+seen.length = 0; await js2(`$("again").click()`); check("and can start again", !!(await got((e) => e.body?.k === "screen_want")));
+seen.length = 0; ps(`Add-Type '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); [DllImport("user32.dll")] public static extern IntPtr FindWindow(string c, string t);' -Name U -Namespace W; [W.U]::PostMessage([W.U]::FindWindow([NullString]::Value, 'Galaxy A06'), 16, 0, 0)`);
+check("closing the window tells the phone to stop", !!(await got((e) => e.body?.k === "screen_stop", 6000)));
+
+// ---- the debugging way: fetched, checked, listed, and gone again. No phone here to open ----
+check("nothing of the debugging way is on the laptop by default", !existsSync(join(process.env.APPDATA, "app.carry.sync", "scrcpy")));
+const on = await js(`invoke("debug_set", { key: "debug", on: true }).then(() => "ok", String)`);
+const sc = join(process.env.APPDATA, "app.carry.sync", "scrcpy", "scrcpy.exe");
+check("switching it on fetches scrcpy, which runs", on === "ok" && existsSync(sc) && /scrcpy 5\.2/.test(execFileSync(sc, ["--version"], { encoding: "utf8" })), on);
+const icon32 = readFileSync("desktop/icons/32x32.png"); const two = join(tmp, "two"); writeFileSync(two, Buffer.concat([icon32, icon32]));
+await js(`document.querySelector('[data-tab=apps]').click()`); tell({ k: "apps", tag: "1", list: [{ pkg: "com.whatsapp", name: "WhatsApp", len: icon32.length }, { pkg: "com.spotify.music", name: "Spotify", len: icon32.length }, { pkg: "bad;name", name: "Bad", len: 0 }] }, two);
+check("the phone's apps are listed, odd ones left out", !!(await until(() => js(`document.querySelectorAll("#apps .grid button").length === 3 && document.querySelectorAll("#apps .grid img").length === 2`)))); await sleep(300); await shot("apps-debug");
+const answer = setInterval(() => { for (const e of seen.splice(0)) if (e.body?.k === "adb_want") tell({ k: "adb", port: 0, why: "debugging" }); }, 50);
+await js(`[...document.querySelectorAll("#apps .grid button")].find((b) => /WhatsApp/.test(b.textContent)).click()`);
+check("without debugging on the phone, it says what to do", !!(await until(() => js(`S.need === "debugging" && /Wireless debugging is off/.test($("apps").textContent)`), 30000)), trail().split("\n").filter((l) => /windows:/.test(l)).slice(-4).join(" | ")); clearInterval(answer); await shot("apps-need");
+check("one adb, and it's ours", ps("(Get-Process adb -EA 0 | % Path) -join '|'").toLowerCase() === join(process.env.APPDATA, "app.carry.sync", "scrcpy", "adb.exe").toLowerCase(), ps("(Get-Process adb -EA 0 | % Path) -join '|'"));
+const off = await js(`invoke("debug_set", { key: "debug", on: false }).then(() => "ok", String)`); await sleep(500);
+check("switching it off removes it all", off === "ok" && !existsSync(sc) && !ps("(Get-Process adb -EA 0).Id"), off);
+await js(`document.querySelector('[data-tab=settings]').click()`); await js(`$("settings").scrollTop = 420`); await sleep(300); await shot("settings-new");
+
 // The installer's work.
 check("the installer added the firewall rule, local network only", /LocalSubnet/i.test(ps("netsh advfirewall firewall show rule name=Yeet")));
 check("Send to entry exists", existsSync(join(process.env.APPDATA, "Microsoft/Windows/SendTo/Yeet.lnk")));
 check("starts with Windows", ps("(Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run).Yeet").includes("--tray"));
 
-ph.stdin.write("quit\n"); await sleep(500); app.kill();
+ph.stdin.write("quit\n"); await sleep(500); app.kill(); await sleep(1500);
+check("nothing keeps running after Yeet", !ps("(Get-Process YeetCalls,adb,scrcpy -EA 0).Id"));
 console.log(failed ? `${failed} failed` : "all good"); process.exit(failed ? 1 : 0);

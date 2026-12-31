@@ -1,9 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod apps;
+mod calls;
 mod clip;
 mod codes;
 mod hotspot;
 mod net;
+mod screen;
 mod toast;
 mod usb;
 
@@ -40,10 +43,24 @@ struct Settings {
     /// Name and password of our own hotspot. The same every time, so it stays one network to the phone.
     spot: (String, String),
     muted: Vec<String>,
+    /// Show who's calling.
+    calls: bool,
+    /// And play it here, over Bluetooth.
+    call_sound: bool,
+    /// Which phone, if several are paired over Bluetooth.
+    call_phone: String,
+    /// Cover the phone's screen while one of its apps is shown here.
+    dark: bool,
+    screen_hot: bool,
+    /// The debugging way, and what goes with it.
+    debug: bool,
+    screen_sound: bool,
+    debug_switch: bool,
+    debug_old: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { folder: PathBuf::new(), clipboard: true, popups: true, startup: true, direct: true, hot: String::new(), spot: Default::default(), muted: vec![] }
+        Self { folder: PathBuf::new(), clipboard: true, popups: true, startup: true, direct: true, hot: String::new(), spot: Default::default(), muted: vec![], calls: true, call_sound: false, call_phone: String::new(), dark: true, screen_hot: false, debug: false, screen_sound: true, debug_switch: false, debug_old: false }
     }
 }
 
@@ -84,6 +101,22 @@ struct Live {
     said: HashMap<String, (Instant, u64)>,
     /// What the connection check is doing, or found.
     check: Vec<String>,
+    /// Calls on the phone, by the phone's own name for each.
+    calls: Vec<Value>,
+    /// The phone may tell about calls and take them.
+    can_call: Option<bool>,
+    /// The phone's Bluetooth name.
+    bt: String,
+    /// How call sound is doing: off, starting, ready, linked, or what's wrong. And the phones to pick from.
+    hands: String,
+    hands_names: Vec<String>,
+    /// The sound of the running call comes out here.
+    here: bool,
+    /// Phones that can show an app.
+    screens: HashSet<String>,
+    opening: Option<String>,
+    need: Option<&'static str>,
+    fetching: bool,
 }
 
 #[derive(Default)]
@@ -112,6 +145,8 @@ struct Direct {
     rest: Option<Instant>,
     /// How long it took from asking for a hotspot to files using it.
     took: Option<Duration>,
+    /// The phone's own address in the hotspot, while it's in there.
+    phone: Option<std::net::IpAddr>,
 }
 
 struct Shared {
@@ -126,6 +161,9 @@ struct Shared {
     log: PathBuf,
     probe: Mutex<Option<Probe>>,
     logs: std::sync::atomic::AtomicU64,
+    show: screen::Show,
+    mirror: OnceLock<Arc<yeet_core::mirror::Mirror>>,
+    hands: calls::Hands,
 }
 type App = Arc<Shared>;
 
@@ -160,7 +198,12 @@ impl Shared {
         }
         Ok(())
     }
+    /// Someone is looking at the phone's screen, so a hotspot stays as long as that goes on.
+    fn watching(&self) -> bool {
+        self.settings().screen_hot && (self.show.on() || self.live.lock().unwrap().opening.is_some() || self.mirror.get().is_some_and(|m| !m.open_ones().is_empty()))
+    }
     fn state(&self) -> Value {
+        let windows = self.mirror.get().map(|m| m.open_ones()).unwrap_or_default();
         let l = self.live.lock().unwrap();
         let peers: Vec<_> = self
             .e()
@@ -173,7 +216,10 @@ impl Shared {
             .collect();
         json!({
             "peers": peers, "notes": l.notes, "icons": l.icons, "transfers": l.transfers, "code": l.code,
-            "pair_error": l.pair_error, "pair_stopped": l.pair_stopped, "clip": l.clip, "ringing": l.ringing, "route": l.route, "tips": [&l.cable_why, &l.spot_why], "phone_net": l.phone_net, "check": l.check, "settings": self.settings(),
+            "pair_error": l.pair_error, "pair_stopped": l.pair_stopped, "clip": l.clip, "ringing": l.ringing, "route": l.route, "tips": [&l.cable_why, &l.spot_why], "phone_net": l.phone_net, "check": l.check,
+            "calls": l.calls, "can_call": l.can_call, "hands": l.hands, "hands_names": l.hands_names, "hands_able": calls::possible(), "here": l.here,
+            "screen": !l.screens.is_empty(), "windows": windows, "opening": l.opening, "need": l.need, "fetching": l.fetching,
+            "settings": self.settings(),
         })
     }
     fn push_clip(&self, c: Clip) -> bool {
@@ -400,7 +446,7 @@ fn hotspots(h: &AppHandle, s: &App, peer: &str, test: bool) -> Result<(), String
     let ways = if s.settings().hot == Mobile.key() { [Mobile, Direct] } else { [Direct, Mobile] };
     let mut last = Err(String::new());
     for way in ways {
-        if !test && !s.live.lock().unwrap().transfers.iter().any(|t| ["moving", "waiting"].contains(&t.state)) {
+        if !test && !s.watching() && !s.live.lock().unwrap().transfers.iter().any(|t| ["moving", "waiting"].contains(&t.state)) {
             break;
         }
         last = one_hotspot(h, s, peer, way, test);
@@ -428,6 +474,7 @@ fn one_hotspot(h: &AppHandle, s: &App, peer: &str, way: hotspot::Way, test: bool
         let mut d = s.direct.lock().unwrap();
         d.joined = false;
         d.gone = None;
+        d.phone = None;
         d.mhz = 0;
     }
     // Bytes over seconds. The momentary speed jumps around, and can be 0 on a slow link.
@@ -492,7 +539,7 @@ fn one_hotspot(h: &AppHandle, s: &App, peer: &str, way: hotspot::Way, test: bool
                 }
             }
             let moving = s.live.lock().unwrap().transfers.iter().any(|t| ["moving", "waiting"].contains(&t.state));
-            quiet = if moving || test { 0 } else { quiet + 1 };
+            quiet = if moving || test || s.watching() { 0 } else { quiet + 1 };
             // Nobody is waiting for it any more, joined or not.
             if quiet >= 15 {
                 return Ok(());
@@ -504,7 +551,11 @@ fn one_hotspot(h: &AppHandle, s: &App, peer: &str, way: hotspot::Way, test: bool
         s.e().clear_fast(peer);
     }
     s.e().send_app(Some(peer), json!({"k": "direct_off", "keep": wired}), vec![]);
-    let spot = s.direct.lock().unwrap().spot.take();
+    let spot = {
+        let mut d = s.direct.lock().unwrap();
+        d.phone = None;
+        d.spot.take()
+    };
     if let Some(x) = spot {
         hotspot::stop(&x);
     }
@@ -752,9 +803,16 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
             let mut l = s.live.lock().unwrap();
             l.battery.remove(&id);
             l.ringing = false;
+            l.can_call = None;
+            l.screens.remove(&id);
+            let calls = std::mem::take(&mut l.calls);
             drop(l);
             s.direct.lock().unwrap().able.remove(&id);
             s.cable.lock().unwrap().able.remove(&id);
+            for c in calls {
+                toast::clear(c["id"].as_str().unwrap_or_default());
+            }
+            screen::gone(h, &s, &id);
             trail(&s, "phone disconnected");
         }
         Event::Unpaired { id } => {
@@ -768,6 +826,9 @@ fn on_event(h: &AppHandle, e: Event, blob: Vec<u8>) {
         }
         Event::RouteLost { .. } => s.direct.lock().unwrap().gone = Some("the phone lost the hotspot".into()),
         Event::App { id, body } => on_message(h, &s, id, body, blob),
+        // Many a second. Nothing on the main window depends on them.
+        Event::Live { id, body } => return screen::live(&s, &id, &body, blob),
+        Event::LiveOn { .. } | Event::LiveOff { .. } => return,
     }
     refresh(h);
 }
@@ -899,6 +960,7 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
             if d.busy && d.spot.is_some() && (m["test"] == true || s.cable.lock().unwrap().using.is_none()) {
                 d.joined = true;
                 d.mhz = m["mhz"].as_u64().unwrap_or(0);
+                d.phone = str("ip").parse().ok();
                 drop(d);
                 if m["test"] != true {
                     s.e().set_fast(&id, None);
@@ -937,6 +999,32 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
                 d.gone = Some(format!("phone: {}", str("why").chars().filter(|c| !c.is_control()).take(120).collect::<String>()));
             }
         }
+        "can_screen" => {
+            s.live.lock().unwrap().screens.insert(id);
+        }
+        "screen" => screen::heard(h, s, &id, &m),
+        "apps" => apps::list(h, s, &m, &blob),
+        "adb" => {
+            if let Some(x) = s.mirror.get() {
+                x.hear(&m);
+            }
+        }
+        "adb_code" => apps::code(h, s, id, &m),
+        "can_call" => {
+            let on = m["on"] == true;
+            {
+                let mut l = s.live.lock().unwrap();
+                l.can_call = Some(on);
+                l.bt = str("bt").chars().filter(|c| !c.is_control()).take(80).collect();
+            }
+            if s.settings().call_sound && !["ready", "linked", "starting"].contains(&s.live.lock().unwrap().hands.as_str()) {
+                hands_on(h, s, false);
+            }
+        }
+        "call" => on_call(h, s, m),
+        "call_no" => {
+            let _ = h.emit("oops", str("why").chars().take(160).collect::<String>());
+        }
         "ringing" => s.live.lock().unwrap().ringing = m["on"] == true,
         "reply_failed" => {
             let _ = h.emit("oops", "That chat was already closed on the phone, so the reply wasn't sent");
@@ -949,6 +1037,180 @@ fn on_message(h: &AppHandle, s: &App, id: String, m: Value, blob: Vec<u8>) {
         }
         _ => {}
     }
+}
+
+// ---- calls ----
+
+fn on_call(h: &AppHandle, s: &App, m: Value) {
+    if !s.settings().calls {
+        return;
+    }
+    let str = |k: &str| m[k].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(200).collect::<String>();
+    let (id, state) = (str("id"), str("state"));
+    if id.is_empty() {
+        return;
+    }
+    let was = {
+        let mut l = s.live.lock().unwrap();
+        let was = l.calls.iter().position(|c| c["id"] == id.as_str()).map(|i| l.calls.remove(i));
+        if state != "none" && l.calls.len() < 6 {
+            let mut c = json!({"id": id, "state": state, "who": str("who"), "app": str("app"), "answer": m["answer"] == true, "end": m["end"] == true, "phone": id == "phone"});
+            c["since"] = was.as_ref().filter(|w| w["state"] == c["state"]).map_or(json!(now()), |w| w["since"].clone());
+            l.calls.push(c);
+        }
+        if l.calls.is_empty() {
+            l.here = false;
+        }
+        was
+    };
+    let before = was.as_ref().and_then(|w| w["state"].as_str()).unwrap_or("none").to_string();
+    trail(s, &format!("call: {before} to {state}{}", if id == "phone" { "" } else { ", in an app" }));
+    if state == "ringing" {
+        let who = str("who");
+        // The name came a moment later: say it in the same place, without ringing again from the start.
+        if before != "ringing" || was.is_some_and(|w| w["who"] != who.as_str()) {
+            let (h2, s2, id2) = (h.clone(), s.clone(), id.clone());
+            let _ = toast::call(&id, if who.is_empty() { "Someone is calling" } else { &who }, if id == "phone" { "Incoming call on your phone" } else { "Incoming call" }, &str("app"), m["answer"] == true, m["end"] == true, move |p| match p {
+                Some(act) => { let _ = press_call(&s2, &id2, act); }
+                None => bring_up(&h2),
+            });
+        }
+    } else {
+        toast::clear(&id);
+    }
+    // Picked up, here or on the phone, and the sound is meant to be here.
+    if state == "talking" && before != "talking" && id == "phone" && s.settings().call_sound {
+        s.hands.say(json!({"do": "sound", "here": true}));
+    }
+}
+
+fn press_call(s: &App, id: &str, act: &str) -> Result<(), String> {
+    s.e().send_app(None, json!({"k": "call_do", "id": id, "act": act}), vec![]).then_some(()).ok_or("Your phone isn't connected. Use the phone for this call".into())
+}
+
+/// Call sound on, or on again. `ask`: someone is there to answer Windows' administrator question.
+fn hands_on(h: &AppHandle, s: &App, ask: bool) {
+    let (h, s) = (h.clone(), s.clone());
+    let put = |h: &AppHandle, s: &App, w: &str| {
+        s.live.lock().unwrap().hands = w.into();
+        refresh(h);
+    };
+    put(&h, &s, "starting");
+    std::thread::spawn(move || {
+        let s2 = s.clone();
+        if let Err(e) = calls::install(ask, &move |l| trail(&s2, l)) {
+            trail(&s, &format!("call sound: {e}"));
+            put(&h, &s, "setup");
+            let _ = h.emit("oops", e);
+            return;
+        }
+        let name = s.live.lock().unwrap().bt.clone();
+        let (h2, s2) = (h.clone(), s.clone());
+        let r = s.hands.start(&name, &s.settings().call_phone, move |v| {
+            let e = v["e"].as_str().unwrap_or_default();
+            match e {
+                "log" => return trail(&s2, &format!("call sound: {}", v["text"].as_str().unwrap_or_default())),
+                "sound" => {
+                    let ok = v["ok"] == true;
+                    trail(&s2, &format!("call sound: here={} worked={ok} windows knows the call={}", v["here"], v["call"]));
+                    s2.live.lock().unwrap().here = if ok { v["here"] == true } else { false };
+                    if !ok && v["here"] == true {
+                        let _ = h2.emit("oops", "The call is on your phone. Windows couldn't bring its sound here");
+                    }
+                }
+                "which" => {
+                    s2.live.lock().unwrap().hands_names = v["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(String::from)).take(8).collect();
+                }
+                "failed" => {
+                    trail(&s2, &format!("call sound: {} {}", v["why"].as_str().unwrap_or_default(), v["text"].as_str().unwrap_or_default()));
+                    s2.live.lock().unwrap().hands = v["why"].as_str().unwrap_or("windows").into();
+                }
+                "ready" | "linked" | "unlinked" => {
+                    trail(&s2, &format!("call sound: {e}"));
+                    s2.live.lock().unwrap().hands = if e == "linked" { "linked" } else { "ready" }.into();
+                }
+                "over" => {
+                    let mut l = s2.live.lock().unwrap();
+                    if ["starting", "ready", "linked"].contains(&l.hands.as_str()) {
+                        l.hands = "windows".into();
+                    }
+                }
+                _ => {}
+            }
+            refresh(&h2);
+        });
+        if let Err(e) = r {
+            trail(&s, &format!("call sound: {e}"));
+            put(&h, &s, "windows");
+        }
+    });
+}
+
+#[tauri::command]
+fn call(h: AppHandle, s: State<App>, id: String, act: String) -> Result<(), String> {
+    match act.as_str() {
+        "answer" | "end" => press_call(s.inner(), &id, &act)?,
+        "here" | "there" => {
+            if !s.hands.say(json!({"do": "sound", "here": act == "here"})) {
+                return Err("Call sound isn't connected".into());
+            }
+        }
+        _ => {}
+    }
+    refresh(&h);
+    Ok(())
+}
+#[tauri::command]
+fn call_sound(h: AppHandle, s: State<App>, on: bool, phone: Option<String>) {
+    let s = s.inner().clone();
+    s.change(|x| {
+        x.call_sound = on;
+        if let Some(p) = &phone {
+            x.call_phone = p.clone();
+        }
+    });
+    if on {
+        hands_on(&h, &s, true);
+    } else {
+        s.live.lock().unwrap().hands.clear();
+        refresh(&h);
+        std::thread::spawn(move || {
+            s.hands.stop();
+            let s2 = s.clone();
+            calls::uninstall(&move |l| trail(&s2, l));
+        });
+    }
+}
+#[tauri::command]
+fn windows_settings(page: String) {
+    // Only pages this app talks about.
+    if ["bluetooth", "privacy-phonecalls"].contains(&page.as_str()) {
+        open_with_system(&format!("ms-settings:{page}"));
+    }
+}
+
+/// Programs started by Yeet end with it, however it ends.
+fn adopt(c: &std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{Foundation::HANDLE, System::JobObjects::*};
+        static JOB: OnceLock<usize> = OnceLock::new();
+        let j = *JOB.get_or_init(|| unsafe {
+            let Ok(j) = CreateJobObjectW(None, None) else { return 0 };
+            let mut i = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            i.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let _ = SetInformationJobObject(j, JobObjectExtendedLimitInformation, (&raw const i).cast(), size_of_val(&i) as u32);
+            j.0 as usize
+        });
+        if j != 0 {
+            unsafe {
+                let _ = AssignProcessToJobObject(HANDLE(j as *mut _), HANDLE(c.as_raw_handle()));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = c;
 }
 
 fn is_web(u: &str) -> bool {
@@ -1173,11 +1435,20 @@ fn set(h: AppHandle, s: State<App>, key: String, value: Value) {
         "popups" => x.popups = on,
         "startup" => x.startup = on,
         "direct" => x.direct = on,
+        "calls" => x.calls = on,
+        "dark" => x.dark = on,
+        "screen_hot" => x.screen_hot = on,
+        "screen_sound" => x.screen_sound = on,
         "unmute" => x.muted.retain(|m| Some(m.as_str()) != value.as_str()),
         _ => {}
     });
     if key == "startup" {
         set_startup(on);
+    }
+    if key == "calls" && !on {
+        for c in std::mem::take(&mut s.live.lock().unwrap().calls) {
+            toast::clear(c["id"].as_str().unwrap_or_default());
+        }
     }
     refresh(&h);
 }
@@ -1196,7 +1467,9 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            state, pair, choose, choose_folder, send_clipboard, transfer, note, ring, unpair, set, show_log, check
+            state, pair, choose, choose_folder, send_clipboard, transfer, note, ring, unpair, set, show_log, check, call, call_sound, windows_settings,
+            screen::show, screen::screen_ready, screen::screen_in, screen::screen_dark, screen::screen_said,
+            apps::apps, apps::open_app, apps::close_app, apps::debug_pair, apps::debug_set
         ])
         .setup(|a| {
             let h = a.handle().clone();
@@ -1228,8 +1501,15 @@ fn main() {
                 log: home.join("connection.log"),
                 probe: Default::default(),
                 logs: Default::default(),
+                show: Default::default(),
+                mirror: Default::default(),
+                hands: Default::default(),
             });
             a.manage(app.clone());
+            let _ = yeet_core::mirror::ADOPT.set(adopt);
+            if app.settings().debug && apps::folder(&app).is_dir() {
+                let _ = app.mirror.set(apps::make(&h, &app));
+            }
 
             let (h2, gate) = (h.clone(), app.clone());
             let cfg = Config { data_dir: home.join("device"), out_dir: folder, name: pc_name(), role: Role::Desktop, port: 0 };
@@ -1322,6 +1602,7 @@ fn main() {
                         if let Some(x) = h.state::<App>().direct.lock().unwrap().spot.take() {
                             hotspot::stop(&x);
                         }
+                        apps::quit(h);
                         h.exit(0)
                     }
                     _ => {}

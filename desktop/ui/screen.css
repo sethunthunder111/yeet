@@ -1,0 +1,17 @@
+@font-face{font-family:Archivo;src:url(archivo.woff2) format("woff2");font-weight:100 900;font-stretch:62% 125%}
+*{box-sizing:border-box;margin:0}
+[hidden]{display:none!important}
+html,body{height:100%;background:#10261c;color:#f4f7ef;font:14px/1.45 Archivo,"Segoe UI",sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
+#view{position:absolute;left:0;top:0;touch-action:none;outline:0;background:#000}
+#keys{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;border:0;padding:0;resize:none;pointer-events:none}
+#say{position:absolute;inset:0 0 44px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:28px;text-align:center;background:#10261c}
+h1{font-size:30px;line-height:1;font-stretch:62%;font-weight:800}
+#say p{max-width:34ch;color:#c9d3c6}
+#again{background:#f4f7ef;color:#143359;border-radius:4px;padding:9px 16px;font-weight:650;margin-top:8px}
+footer{position:absolute;left:0;right:0;bottom:0;height:44px;display:flex;align-items:center;gap:16px;padding:0 14px;white-space:nowrap}
+footer span{flex:1}
+button{font:inherit;font-weight:600;color:inherit;background:none;border:0;padding:4px 0;cursor:pointer}
+footer button:hover{text-decoration:underline}
+[aria-pressed=true]{box-shadow:0 2px 0 #dcec3f}
+:focus-visible{outline:2px solid #dcec3f;outline-offset:3px}
+#note{position:absolute;left:14px;right:14px;bottom:52px;background:#f4f7ef;color:#16241d;border-radius:4px;padding:9px 13px}

@@ -57,6 +57,10 @@ pub enum Event {
     /// Clipboard, notifications and so on. Comes with an optional blob.
     App { id: String, body: serde_json::Value },
     Transfer(TransferInfo),
+    /// The live connection is there, or moved to another route. What's sent starts afresh.
+    LiveOn { id: String },
+    LiveOff { id: String },
+    Live { id: String, body: serde_json::Value },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -175,6 +179,12 @@ impl Way {
     }
 }
 
+struct LiveLink {
+    n: u64,
+    tx: mpsc::Sender<Frame>,
+    end: Arc<Notify>,
+}
+
 /// Sent, but not yet confirmed.
 struct Owed {
     to: DeviceId,
@@ -222,6 +232,7 @@ struct Inner {
     /// A faster way for file data only.
     fast: Mutex<HashMap<DeviceId, Way>>,
     routes: AtomicU64,
+    live: Mutex<HashMap<DeviceId, LiveLink>>,
 }
 
 pub struct Engine {
@@ -294,6 +305,7 @@ impl Engine {
             counter: AtomicU64::new(1),
             fast: Default::default(),
             routes: AtomicU64::new(0),
+            live: Default::default(),
         });
         rt.spawn(accept_loop(inner.clone(), listener));
         let udp = udp.map(Arc::new);
@@ -317,6 +329,10 @@ impl Engine {
     pub fn peers(&self) -> Vec<(DeviceId, String, bool)> {
         let s = self.inner.sessions.lock().unwrap();
         self.inner.peers.all().into_iter().map(|(id, p)| { let on = s.contains_key(&id); (id, p.name, on) }).collect()
+    }
+    /// Where this device is right now, whichever of us called the other.
+    pub fn address(&self, id: &str) -> Option<IpAddr> {
+        self.inner.session(id).map(|s| s.addr.ip().to_canonical())
     }
     pub fn set_name(&self, n: &str) {
         *self.inner.name.write().unwrap() = n.into();
@@ -465,6 +481,21 @@ impl Engine {
         }
     }
 
+    /// Open the live connection, or open it again over the route that's best now.
+    pub fn open_live(&self, peer: &str) {
+        let _in = self.rt().enter();
+        open_live(&self.inner, peer, true);
+    }
+    pub fn close_live(&self, peer: &str) {
+        if let Some(l) = self.inner.live.lock().unwrap().get(peer) {
+            l.end.notify_one();
+        }
+    }
+    /// False: not connected, or the last ones are still waiting to go out. Then skip this one, it would only come late.
+    pub fn send_live(&self, peer: &str, body: serde_json::Value, blob: Vec<u8>) -> bool {
+        self.inner.live.lock().unwrap().get(peer).is_some_and(|l| l.tx.try_send(Frame { msg: Msg::App { body, n: None }, blob }).is_ok())
+    }
+
     pub fn stop_transfer(&self, id: &str) {
         self.inner.stop(id, "stopped");
     }
@@ -602,6 +633,9 @@ impl Inner {
         }
         if let Some(s) = self.session(id) {
             s.end();
+        }
+        if let Some(l) = self.live.lock().unwrap().get(id) {
+            l.end.notify_one();
         }
         let mine: Vec<_> = self.queue.lock().unwrap().get(id).into_iter().flatten().map(|o| o.id.clone()).collect();
         let inc: Vec<_> = self.incoming.lock().unwrap().keys().filter(|k| k.0 == id).map(|k| k.1.clone()).collect();
@@ -1139,6 +1173,82 @@ async fn run_stream(i: &Arc<Inner>, peer: &str, st: Stream, transfer: &str, atte
     }
 }
 
+/// Whoever can reach the other opens it, like the file connections.
+fn open_live(i: &Arc<Inner>, peer: &str, ask: bool) {
+    let Some(s) = i.session(peer) else { return i.emit(Event::LiveOff { id: peer.into() }) };
+    let Some(addr) = i.dials(peer, &s) else {
+        if ask {
+            i.post(peer, Msg::LiveAsk.into());
+        }
+        return;
+    };
+    let (i, peer) = (i.clone(), peer.to_string());
+    tokio::spawn(async move {
+        for turn in 0..2 {
+            // The second time over the shared network, if the first was a faster way that doesn't answer.
+            let to = if turn == 0 { addr } else if s.dialed && s.addr != addr { s.addr } else { break };
+            let r: io::Result<Stream> = async {
+                let mut st = i.dial(to, Some(&peer)).await?.0;
+                proto::write(&mut st, &Msg::Live.into()).await?;
+                Ok(st)
+            }
+            .await;
+            if let Ok(st) = r {
+                return run_live(i, peer, st).await;
+            }
+        }
+        if !i.live.lock().unwrap().contains_key(&peer) {
+            i.emit(Event::LiveOff { id: peer });
+        }
+    });
+}
+
+async fn run_live(i: Arc<Inner>, peer: DeviceId, st: Stream) {
+    // What waits in the system's own buffer is already old, so keep that small.
+    let _ = socket2::SockRef::from(st.get_ref().0).set_send_buffer_size(128 << 10);
+    // Pictures: better to skip one than to queue them. The mouse and the keys: nothing may get lost.
+    let (tx, mut rx) = mpsc::channel::<Frame>(if i.role == Role::Phone { 3 } else { 512 });
+    let (n, end) = (i.counter.fetch_add(1, Relaxed), Arc::new(Notify::new()));
+    let old = i.live.lock().unwrap().insert(peer.clone(), LiveLink { n, tx, end: end.clone() });
+    if let Some(o) = old {
+        o.end.notify_one();
+    }
+    i.emit(Event::LiveOn { id: peer.clone() });
+    let (mut r, mut w) = tokio::io::split(st);
+    let write = async {
+        loop {
+            let f = match tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+                Ok(Some(f)) => f,
+                Ok(None) => return,
+                // A sign of life while nothing moves.
+                Err(_) => Msg::Ping { n: 0 }.into(),
+            };
+            if proto::write(&mut w, &f).await.is_err() {
+                return;
+            }
+        }
+    };
+    let read = async {
+        while let Ok(Ok(f)) = tokio::time::timeout(Duration::from_secs(9), proto::read(&mut r, false)).await {
+            if let Msg::App { body, .. } = f.msg {
+                (i.sink)(Event::Live { id: peer.clone(), body }, f.blob);
+            }
+        }
+    };
+    tokio::select! { _ = write => {}, _ = read => {}, _ = end.notified() => {} }
+    let mine = {
+        let mut m = i.live.lock().unwrap();
+        let mine = m.get(&peer).is_some_and(|l| l.n == n);
+        if mine {
+            m.remove(&peer);
+        }
+        mine
+    };
+    if mine {
+        i.emit(Event::LiveOff { id: peer });
+    }
+}
+
 impl Inner {
     async fn dial(&self, addr: SocketAddr, pin: Option<&str>) -> io::Result<(Stream, DeviceId)> {
         let tcp = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(addr)).await??;
@@ -1289,6 +1399,7 @@ impl Inner {
             }
             Msg::Pong { .. } => s.pong.notify_waiters(),
             Msg::Unpair => self.forget(id),
+            Msg::LiveAsk => open_live(self, id, false),
             Msg::App { body, n } => {
                 if let Some(n) = n {
                     let _ = s.tx.try_send(Msg::AppOk { n }.into());
@@ -1616,6 +1727,11 @@ async fn accept_loop(i: Arc<Inner>, l: TcpListener) {
                     Msg::Data { transfer, attempt } => {
                         drop(permit);
                         run_stream(&i, &id, s, &transfer, attempt).await
+                    }
+                    Msg::Live => {
+                        drop(permit);
+                        run_live(i, id, s).await;
+                        Ok(())
                     }
                     _ => Err(other("unexpected message")),
                 }

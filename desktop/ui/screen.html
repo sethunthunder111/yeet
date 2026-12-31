@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Phone</title>
+<link rel="stylesheet" href="screen.css">
+</head>
+<body>
+<canvas id="view" width="360" height="800"></canvas>
+<textarea id="keys" aria-label="Typing goes to your phone" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+<div id="say" role="status"><h1 id="head"></h1><p id="text"></p><button id="again" hidden>Show an app</button></div>
+<footer>
+  <button id="back">Back</button><button id="home" hidden>Home</button><button id="recents" hidden>Recent apps</button>
+  <span></span>
+  <button id="dark" aria-pressed="false">Dark phone</button><button id="other">Another app</button>
+</footer>
+<div id="note" role="status" hidden></div>
+<script src="screen.js"></script>
+</body>
+</html>

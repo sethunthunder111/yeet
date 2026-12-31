@@ -95,12 +95,12 @@ jobs:
   use-it:
     needs: apk
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         api: [34, 36]
-        part: ${{ fromJSON(inputs.update_from && '["sync", "files", "update"]' || '["sync", "files"]') }}
+        part: ${{ fromJSON(inputs.update_from && '["sync", "files", "update", "apps", "debug", "cable-debug"]' || '["sync", "files", "apps", "debug", "cable-debug"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -136,6 +136,17 @@ jobs:
       - name: Use it
         run: |
           export PATH=$PATH:$ANDROID_HOME/platform-tools
+          case ${{ matrix.part }} in
+            apps) sudo apt-get install -y -qq ffmpeg > /dev/null; export YEET_PICTURES=/tmp/yeet-host/live.h264;;
+            *debug)
+              sudo apt-get install -y -qq xvfb imagemagick > /dev/null
+              V=5.2; curl -sSfLO https://github.com/Genymobile/scrcpy/releases/download/v$V/scrcpy-linux-x86_64-v$V.tar.gz
+              echo "b5a13b73dd82d39dd2816b68e28c2f1ef8944d116b29b21b7f0ffd4cda174a9d  scrcpy-linux-x86_64-v$V.tar.gz" | sha256sum -c
+              mkdir tools; tar xzf scrcpy-linux-x86_64-v$V.tar.gz -C tools --strip-components 1
+              export YEET_SCRCPY=$PWD/tools DISPLAY=:9 SDL_AUDIODRIVER=dummy; (Xvfb :9 -screen 0 1600x1100x24 > /dev/null 2>&1 &); sleep 1
+              # Our adb would find the emulator by itself, like a phone on a cable. The wireless part must not.
+              if [ ${{ matrix.part }} = cable-debug ]; then export YEET_CABLE=1; else export ADB_LOCAL_TRANSPORT_MAX_PORT=5553; fi;;
+          esac
           python3 tests/android.py built/yeet-cli yeet.apk shots ${{ matrix.part }}
       - if: always()
         uses: actions/upload-artifact@v4

@@ -293,7 +293,7 @@ private fun CodeBox(bg: Color, go: (String) -> Unit) {
 // ---- below the court ----
 
 fun watching(c: Context) = c.getSystemService(AccessibilityManager::class.java)
-    .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any { it.resolveInfo.serviceInfo.packageName == c.packageName }
+    .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any { it.resolveInfo.serviceInfo.run { packageName == c.packageName && name == CopyWatch::class.java.name } }
 
 @SuppressLint("BatteryLife")
 @Composable
@@ -301,7 +301,7 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
     val c = LocalContext.current
     val k = LocalLook.current
     var tick by remember { mutableIntStateOf(0) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++; LinkService.start(c); Link.work.post { Link.offerDirect() } }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++; LinkService.start(c); Link.work.post { Link.offerDirect() }; Calls.begin() }
     val go = { i: Intent -> runCatching { c.startActivity(i) }.onFailure { Link.say("Couldn't open that settings page") }; Unit }
     val mine = Uri.parse("package:${c.packageName}")
     val self = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, mine)
@@ -323,7 +323,19 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
         }
     }
 
+    var noCalls by remember { mutableStateOf(Link.prefs.getBoolean("skip_calls", false)) }
+    val calls = remember(back, tick) { Calls.allowed }
+    val dev = remember(back, tick) { Mirror.developer() }
+    val control = remember(back, tick) { Control.on }
+    var noControl by remember { mutableStateOf(Link.prefs.getBoolean("skip_control", false)) }
+
     val steps = buildList<@Composable () -> Unit> {
+        if (Mirror.setup && !dev) add {
+            Step("The debugging way: first switch on developer options", "Open About phone, then Software information, and tap Build number seven times. Then come back here.", "Open About phone", "Not now", Mirror::cancel) { go(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)) }
+        }
+        if (Mirror.setup && dev) add {
+            Step("The debugging way: let your laptop in", "Find Wireless debugging, switch it on and tap its name. Tap Pair device with pairing code and leave that box open. Then pull down your notifications and type the six digits into ${stringName()}'s. A laptop that's let in this way can control the whole phone while wireless debugging is on.", "Open developer options", "Not now", Mirror::cancel) { Mirror.begin(); go(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+        }
         if (!awake) add { Step("Stay connected with the screen off", "Without this your phone cuts the link after a while.", "Allow") { go(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, mine)) } }
         Net.cableTip(usb)?.let { (t, w) -> add { Step(t, w, "Open settings") { go(Intent(Settings.ACTION_SETTINGS)) } } }
         if (!Direct.allowed && !noDirect) add {
@@ -342,7 +354,16 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
                 go(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(c, Notes::class.java).flattenToString()))
             }
         }
-        if (tried && (!notes || (!copies && !skip))) add {
+        if (!control && !noControl) add {
+            Step("Use this phone from the laptop", "Your laptop can show an app from here in a window. To click and type in it too, tap Turn on, open Installed apps, then ${c.getString(R.string.control_name)}, and switch it on. It's a strong permission: ${stringName()} can then tap and type here. It only does while you're showing something, and Android asks you every time before that starts.", "Turn on", "Skip", { noControl = true; Link.prefs.edit().putBoolean("skip_control", true).apply() }) {
+                Link.prefs.edit().putBoolean("tried", true).apply(); tried = true
+                go(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+        if (Calls.hasPhone && !calls && !noCalls) add {
+            Step("Calls on your laptop", "See who's calling and answer from there. Android calls this making and managing phone calls. ${stringName()} doesn't read your call log and never calls anyone by itself.${if (notes) "" else " For the caller's name it needs notifications too."}", "Allow", "Skip", { noCalls = true; Link.prefs.edit().putBoolean("skip_calls", true).apply() }) { ask.launch(Calls.asks) }
+        }
+        if (tried && (!notes || (!copies && !skip) || (!control && !noControl))) add {
             Step("Greyed out or \"restricted setting\"?", "Android does that to apps from outside the Play Store. Try the switch once, then open app info, tap the three dots at the top, and pick Allow restricted settings. Now the switch works.", "App info") { go(self) }
         }
     }
@@ -360,9 +381,12 @@ fun Panel(l: Laptop, back: Int, m: Modifier) {
                 T("Login codes, passwords and anything else an app marks as private. On the laptop they stay out of the clipboard history, but anyone who can paste there can see them.", Modifier.padding(horizontal = 22.dp, vertical = 8.dp), k.soft, 14.sp)
             }
         }
+        if (calls || notes) item { Toggle("Show calls on the laptop", "calls") }
         if (Direct.allowed) item { Toggle("Send files over a hotspot", "direct") }
         if (shots) item { Toggle("Send screenshots to the laptop's clipboard", "shots") }
         if (!copies && skip) item { Box(Modifier.padding(horizontal = 22.dp)) { Act("Set up copy to laptop") { skip = false; Link.prefs.edit().putBoolean("skip_copy", false).apply() } } }
+        if (!control && noControl) item { Box(Modifier.padding(horizontal = 22.dp)) { Act("Set up using this phone from the laptop") { noControl = false; Link.prefs.edit().putBoolean("skip_control", false).apply() } } }
+        if (Calls.hasPhone && !calls && noCalls) item { Box(Modifier.padding(horizontal = 22.dp)) { Act("Set up calls on the laptop") { noCalls = false; Link.prefs.edit().putBoolean("skip_calls", false).apply() } } }
         item {
             Box(Modifier.padding(horizontal = 22.dp)) {
                 Act("Share the connection log") { go(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, Trail.text()), null)) }
@@ -415,7 +439,7 @@ private fun MoveRow(t: Move) {
 private fun Toggle(s: String, key: String, start: Boolean = true) {
     val k = LocalLook.current
     var on by remember { mutableStateOf(Link.prefs.getBoolean(key, start)) }
-    val set = { v: Boolean -> on = v; Link.prefs.edit().putBoolean(key, v).apply(); if (key == "direct") Link.work.post { Link.offerDirect() } }
+    val set = { v: Boolean -> on = v; Link.prefs.edit().putBoolean(key, v).apply(); if (key == "direct") Link.work.post { Link.offerDirect() }; if (key == "calls") Calls.begin() }
     Row(Modifier.clickable(role = Role.Switch) { set(!on) }.padding(22.dp, 6.dp), verticalAlignment = Alignment.CenterVertically) {
         T(s, Modifier.weight(1f))
         Switch(on, null, Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp), colors = SwitchDefaults.colors(checkedTrackColor = k.court, checkedThumbColor = k.paint))

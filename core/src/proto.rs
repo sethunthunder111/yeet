@@ -33,6 +33,8 @@ pub enum Msg {
     // First frame on a connection.
     Session { v: u32, name: String, role: Role },
     Data { transfer: String, attempt: u32 },
+    /// A connection for what's only worth something right now: the phone's picture one way, the mouse the other.
+    Live,
     /// The device that scanned or typed the code is on the dialing end.
     PairJoin { v: u32 },
     /// The device showing the code is on the dialing end.
@@ -95,6 +97,8 @@ pub enum Msg {
         n: Option<u64>,
     },
     AppOk { n: u64 },
+    /// Open that connection to me. Only sent to a device that said it knows about it.
+    LiveAsk,
 }
 
 pub struct Frame {

@@ -1,7 +1,7 @@
 name: Windows app
 on:
   push:
-    paths: [core/**, desktop/**, Cargo.*, tests/windows.mjs, .github/workflows/windows.yml]
+    paths: [core/**, desktop/**, handsfree/**, Cargo.*, tests/windows.mjs, .github/workflows/windows.yml]
   workflow_dispatch:
 permissions: {contents: read}
 concurrency: {group: windows, cancel-in-progress: true}
@@ -15,7 +15,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: made
-          key: setup-${{ hashFiles('core/src/**', 'core/Cargo.toml', 'core/tests/**', 'desktop/**', 'Cargo.toml', 'Cargo.lock') }}
+          key: setup-${{ hashFiles('core/src/**', 'core/Cargo.toml', 'core/tests/**', 'desktop/**', 'handsfree/**', 'Cargo.toml', 'Cargo.lock') }}
       - uses: actions/cache/restore@v4
         if: steps.made.outputs.cache-hit != 'true'
         with:
@@ -29,6 +29,8 @@ jobs:
       - name: Tests
         if: steps.made.outputs.cache-hit != 'true'
         run: |
+          ./desktop/pack-calls.ps1
+          if ($LASTEXITCODE) { exit 1 }
           cargo test --release -p yeet-core
           if ($LASTEXITCODE) { exit 1 }
           cargo test --release -p yeet-desktop

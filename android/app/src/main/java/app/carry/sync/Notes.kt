@@ -25,7 +25,11 @@ class Notes : NotificationListenerService() {
     private val sent = LinkedHashMap<String, Int>()
     private val icons = HashMap<String, ByteArray?>()
 
-    override fun onListenerConnected() { instance = this; LinkService.start(this) }
+    override fun onListenerConnected() {
+        instance = this; LinkService.start(this)
+        // A call may already be going on.
+        Link.work.post { runCatching { activeNotifications.forEach { Calls.saw(it) } } }
+    }
     override fun onListenerDisconnected() { instance = null }
 
     override fun onNotificationPosted(n: StatusBarNotification) {
@@ -37,6 +41,7 @@ class Notes : NotificationListenerService() {
     private fun pass(s: StatusBarNotification, rank: Ranking) {
         val n = s.notification
         if (s.packageName == packageName || s.packageName == "android" || s.packageName == "com.android.systemui") return
+        if (Calls.saw(s)) return
         if (n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_GROUP_SUMMARY) != 0) return
         if (n.category == Notification.CATEGORY_TRANSPORT || n.category == Notification.CATEGORY_PROGRESS) return
         val x = n.extras
@@ -69,7 +74,7 @@ class Notes : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(n: StatusBarNotification) {
-        Link.work.post { if (sent.remove(n.key) != null) Link.tell(obj("k" to "notif_gone", "key" to n.key)) }
+        Link.work.post { Calls.left(n.key); if (sent.remove(n.key) != null) Link.tell(obj("k" to "notif_gone", "key" to n.key)) }
     }
 
     private fun answerable(n: Notification) = n.actions?.indexOfFirst { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true } ?: -1

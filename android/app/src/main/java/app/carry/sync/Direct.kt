@@ -115,12 +115,18 @@ object Direct {
                     Trail.add("direct link: the laptop answers in ${(System.nanoTime() - t) / 1_000_000} ms")
                     on = true
                     // The laptop first, so it knows to wait for us.
-                    Link.tell(obj("k" to "direct_ok", "mhz" to mhz, "test" to test))
-                    if (!test) runCatching { Core.ask(obj("do" to "fast", "id" to id, "addr" to "$a:$port")) }
+                    Link.tell(obj("k" to "direct_ok", "mhz" to mhz, "test" to test, "ip" to own(a)))
+                    if (!test) { runCatching { Core.ask(obj("do" to "fast", "id" to id, "addr" to "$a:$port")) }; Screen.rerouted() }
                 }
             }
         }
     }
+
+    /** This phone's own address in the laptop's hotspot: the one next to the laptop's. */
+    private fun own(laptop: String?): String? = runCatching {
+        val net = laptop!!.substringBeforeLast('.')
+        java.net.NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }.mapNotNull { it.hostAddress }.firstOrNull { it.substringBeforeLast('.') == net && it != laptop }
+    }.getOrNull()
 
     /** Not joined. Is the laptop there at all, as far as Wi-Fi Direct goes? That tells which side to look at. */
     @SuppressLint("MissingPermission")
@@ -167,7 +173,7 @@ object Direct {
             m.removeGroup(c, null)
             Link.main.postDelayed({ runCatching { c.close() } }, 1500)
         }
-        if (id != null) Link.work.post { if (!Cable.on) runCatching { Core.ask(obj("do" to "fast", "id" to id)) } }
+        if (id != null) Link.work.post { if (!Cable.on) runCatching { Core.ask(obj("do" to "fast", "id" to id)) }; Screen.rerouted() }
     }
 }
 
@@ -192,5 +198,5 @@ object Trail {
     fun once(about: String, s: String) { if (said.put(about, s) != s) add(s) }
 
     @Synchronized
-    fun text() = "Yeet ${Link.app.packageManager.getPackageInfo(Link.app.packageName, 0).versionName}, Android ${Build.VERSION.RELEASE}, ${Build.MODEL}\nWi-Fi now: ${Net.full()}\nUSB now: ${Net.usb()}\nAllowed: photos=${Shots.allowed(Link.app)} some=${Shots.onlySome(Link.app)} hotspot=${Direct.allowed} notifications=${Notes.allowed(Link.app)} copy=${watching(Link.app)}\n" + lines.joinToString("\n")
+    fun text() = "Yeet ${Link.app.packageManager.getPackageInfo(Link.app.packageName, 0).versionName}, Android ${Build.VERSION.RELEASE}, ${Build.MODEL}\nWi-Fi now: ${Net.full()}\nUSB now: ${Net.usb()}\nAllowed: photos=${Shots.allowed(Link.app)} some=${Shots.onlySome(Link.app)} hotspot=${Direct.allowed} notifications=${Notes.allowed(Link.app)} copy=${watching(Link.app)} control=${Control.on} calls=${Calls.allowed}\n" + lines.joinToString("\n")
 }
