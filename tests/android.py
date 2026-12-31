@@ -677,21 +677,13 @@ def debugging():
     r = do("reach"); check("with debugging off, it says so", not r["ok"] and r["said"] == "debugging", r)
     # A person's steps on the phone.
     h.tell({"k": "adb_setup"}); time.sleep(1); check("the phone gets an invitation to the steps", "debugging way" in adb("dumpsys notification --noredact | grep 'android.title'"))
+    # Seven taps on the build number also open the page's door. Flipping the setting alone leaves it shut.
+    print("    the door:", adb("su 0 pm enable 'com.android.settings/com.android.settings.Settings\\$DevelopmentSettingsDashboardActivity'"))
     adb("settings put global development_settings_enabled 1; settings put global adb_wifi_enabled 1"); time.sleep(3); shot("42-allow-this-network")
     tap("Always allow", 4); tap("^Allow$", 4); time.sleep(2)
     adb(f"am start -n {PKG}/.MainActivity"); time.sleep(2); shot("43-steps"); there = tap("Open developer options", 20); time.sleep(4)
     print("    the button:", there, "| in front:", adb("dumpsys activity activities | grep -m1 -E 'topResumedActivity|ResumedActivity'"), "|", [n.get("text") for n in ui().iter() if n.get("text")][:12])
-    if "app.carry.sync" in adb("dumpsys activity activities | grep -m1 -E 'topResumedActivity|ResumedActivity'"):
-        print("    it went:", adb("logcat -d | grep -E 'START u0.*(DEVELOPMENT|evelop)|DevelopmentSettings' | tail -4"))
-        # Settings may keep the page shut when only this test flipped the switch. Do it like a person: seven taps on the build number.
-        adb("settings put global development_settings_enabled 0; am start -a android.settings.DEVICE_INFO_SETTINGS"); time.sleep(3)
-        for _ in range(8):
-            if (p := find("^Build number$")): break
-            adb("input swipe 500 1700 500 700 250"); time.sleep(1)
-        for _ in range(8): adb(f"input tap {p[0]} {p[1]}") if p else 0
-        time.sleep(2); print("    developer options:", adb("settings get global development_settings_enabled")); adb("settings put global adb_wifi_enabled 1")
-        adb(f"am start -n {PKG}/.MainActivity"); time.sleep(3); there = tap("Open developer options", 20); time.sleep(4)
-        check("the button opens developer options", "ettings" in adb("dumpsys activity activities | grep -m1 -E 'topResumedActivity|ResumedActivity'"), adb("dumpsys activity activities | grep -m1 -E 'topResumedActivity|ResumedActivity'"))
+    check("the button opens developer options", "ettings" in adb("dumpsys activity activities | grep -m1 -E 'topResumedActivity|ResumedActivity'"))
     if "adb_wifi_enabled=1" not in adb("settings list global | grep adb_wifi"): print("    wireless debugging won't stay on:", adb("settings get global adb_wifi_enabled"))
     for _ in range(14):
         if (p := find("^Wireless debugging$")): break
