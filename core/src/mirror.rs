@@ -288,11 +288,12 @@ impl Mirror {
             return Err(if asks { Need::Allow } else if m["why"] == "wifi" { Need::Wifi } else { Need::Debugging });
         };
         let mut open = false;
-        for turn in 0..3 {
+        // Right after pairing it turns us down for a moment.
+        for turn in 0..6 {
             for a in at {
                 let t = SocketAddr::new(*a, port);
                 if let Err(e) = TcpStream::connect_timeout(&t, Duration::from_secs(2)) {
-                    if turn == 2 {
+                    if turn == 5 {
                         (self.say)(&format!("windows: the phone's debugging port doesn't answer: {e}"));
                     }
                     continue;
@@ -302,7 +303,7 @@ impl Mirror {
                     return Ok(s);
                 }
             }
-            std::thread::sleep(Duration::from_millis(700));
+            std::thread::sleep(Duration::from_millis(900));
         }
         // It lets us knock, but not in.
         Err(if open { Need::Pair } else { Need::Reach })

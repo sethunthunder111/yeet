@@ -674,11 +674,16 @@ def debugging():
         r = do("open", app="com.google.android.contacts", name="Contacts"); time.sleep(10); subprocess.run(f"import -window root {OUT}/41-two-windows.png", shell=True)
         r = do("end"); check("two at once, and all gone at the end", len(r.get("open", [])) == 0 and until(lambda: "scrcpy" not in adb("dumpsys display | grep -i 'scrcpy'"), 10), r)
         return
-    r = do("reach"); check("with debugging off, it says so", not r["ok"] and r["said"] == "debugging", r)
+    r = do("reach")
+    # Now and then the emulator announces itself to our adb after all, like a phone on a cable.
+    for _ in range(3):
+        if not str(r["said"]).startswith("emulator-"): break
+        print("    seen as a phone on a cable:", subprocess.run([os.environ["YEET_SCRCPY"] + "/adb", "-P", "5038", "devices"], capture_output=True, text=True).stdout.strip()); time.sleep(6); r = do("reach")
+    check("with debugging off, it says so", not r["ok"] and r["said"] == "debugging", r)
     # A person's steps on the phone.
     h.tell({"k": "adb_setup"}); time.sleep(1); check("the phone gets an invitation to the steps", "debugging way" in adb("dumpsys notification --noredact | grep 'android.title'"))
     # Seven taps on the build number also open the page's door. Flipping the setting alone leaves it shut.
-    print("    the door:", adb("su 0 pm enable 'com.android.settings/com.android.settings.Settings\\$DevelopmentSettingsDashboardActivity'"))
+    print("    the door:", adb("su 0 pm enable 'com.android.settings/com.android.settings.Settings$DevelopmentSettingsDashboardActivity'"))
     adb("settings put global development_settings_enabled 1; settings put global adb_wifi_enabled 1"); time.sleep(3); shot("42-allow-this-network")
     tap("Always allow", 4); tap("^Allow$", 4); time.sleep(2)
     adb(f"am start -n {PKG}/.MainActivity"); time.sleep(2); shot("43-steps"); there = tap("Open developer options", 20); time.sleep(4)
