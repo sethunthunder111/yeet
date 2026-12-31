@@ -602,6 +602,8 @@ def apps_and_calls():
     check("a dark phone is told to be unlocked first", h.body("screen", 8, t0, state="unlock"))
     adb("input keyevent 224; wm dismiss-keyguard"); 
     e = h.body("screen", 15, t0, state="asking") or h.body("screen", 1, t0, state="tap")
+    if e and not until(lambda: find("[Ss]hare|[Rr]ecord|cast"), 8) and h.body("screen", 1, t0, state="tap"):
+        print("    by way of the notification"); adb("cmd statusbar expand-notifications"); time.sleep(3); tap("Show an app on your laptop", 8)
     check("then Android's own question comes up", e and until(lambda: find("[Ss]hare|[Rr]ecord|cast"), 15), e and e["body"]); shot("22-the-question")
     print("    it says:", [n.get("text") for n in ui().iter() if n.get("text")][:20])
     one = find("one app|single app")

@@ -76,15 +76,24 @@ object Screen {
             stop("")
             val i = Intent(app, ShareScreenActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             // Android lets a background app open a window only if the person gave it a right like this one.
-            if (Control.on && runCatching { Control.instance!!.startActivity(i) }.isSuccess) return say("asking")
-            nm.notify(NOTE, Notification.Builder(app, LinkService.CODE).setSmallIcon(R.drawable.ic_ball).setContentTitle("Show an app on your laptop?").setContentText("Tap to pick which one.")
-                .setAutoCancel(true).setTimeoutAfter(90_000).setContentIntent(PendingIntent.getActivity(app, NOTE, i, PendingIntent.FLAG_IMMUTABLE)).build())
-            say("tap")
+            asked = false
+            fun note() {
+                nm.notify(NOTE, Notification.Builder(app, LinkService.CODE).setSmallIcon(R.drawable.ic_ball).setContentTitle("Show an app on your laptop?").setContentText("Tap to pick which one.")
+                    .setAutoCancel(true).setTimeoutAfter(90_000).setContentIntent(PendingIntent.getActivity(app, NOTE, i, PendingIntent.FLAG_IMMUTABLE)).build())
+                say("tap")
+            }
+            if (!Control.on || runCatching { Control.instance!!.startActivity(i) }.isFailure) return note()
+            say("asking")
+            // Android can also drop it without a word.
+            h.postDelayed({ if (mine == turn && !asked && mp == null) { Trail.add("screen: the question didn't open, so there's a notification"); note() } }, 4000)
         }
         if (app.getSystemService(KeyguardManager::class.java).isKeyguardLocked || !app.getSystemService(PowerManager::class.java).isInteractive) say("unlock")
         h.postDelayed({ if (mine == turn && mp == null) { turn++; nm.cancel(NOTE); say("off", "Nobody answered on the phone") } }, 95_000)
         go()
     }
+
+    /** Android's question is up. */
+    @Volatile var asked = false
 
     fun refused() = h.post { turn++; say("off", "It wasn't allowed on the phone") }
 
@@ -288,6 +297,7 @@ class ShareScreenActivity : ComponentActivity() {
     }
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        Screen.asked = true
         if (b == null) ask.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
     }
 }
