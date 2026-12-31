@@ -27,6 +27,11 @@
     <div class="row"><button id="choose" class="solid">Choose files</button><button id="clip" class="paint">Send clipboard</button></div>
   </section>
 
+  <section class="half near" id="call" role="alert" hidden>
+    <h2 id="caller"></h2><p id="call-line"></p>
+    <div class="row"><button id="answer" class="solid">Answer</button><button id="hang" class="paint">Decline</button><button id="sound" class="paint" hidden></button></div>
+  </section>
+
   <section class="half near" id="pairing" hidden>
     <div class="card"><svg id="qr" role="img" aria-label="Pairing code" shape-rendering="crispEdges"></svg>
       <div><p id="pair-say"></p><p class="or" id="pair-or">Or type</p><strong id="digits"></strong><p id="pair-error" role="alert"></p><button id="again" class="text" hidden>Show a new code</button><button id="cancel" class="text" hidden>Cancel</button></div></div>
@@ -37,8 +42,9 @@
 </main>
 
 <aside>
-  <nav><button data-tab="notes" aria-pressed="true">Notifications</button><button data-tab="files" aria-pressed="false">Files</button><button data-tab="settings" aria-pressed="false">Settings</button></nav>
+  <nav><button data-tab="notes" aria-pressed="true">Notifications</button><button data-tab="apps" aria-pressed="false">Apps</button><button data-tab="files" aria-pressed="false">Files</button><button data-tab="settings" aria-pressed="false">Settings</button></nav>
   <div class="tab" id="notes"></div>
+  <div class="tab" id="apps" hidden></div>
   <div class="tab" id="files" hidden></div>
   <div class="tab" id="settings" hidden></div>
   <footer id="clipline"></footer>

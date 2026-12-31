@@ -368,7 +368,7 @@ def core_alone():
     sh("push", os.path.dirname(CLI) + "/../probe/yeet-cli", "/data/local/tmp/yc"); adb("chmod 755 /data/local/tmp/yc")
     f = W + "/probe.bin"; subprocess.run(f"head -c {200 << 20} /dev/urandom > {f}", shell=True, check=True)
     for out in ("/data/local/tmp/o", "/sdcard/Download/o"):
-        ph = subprocess.Popen(["adb", "shell", f"/data/local/tmp/yc /data/local/tmp/d{len(out)} {out} probe phone 47700"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        ph = subprocess.Popen(["adb", "shell", f"/data/local/tmp/yc /data/local/tmp/d{len(out)} {out} probe phone {47700 + len(out)}"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
         t0 = time.time(); h.say(do="open_pairing"); u = h.got(lambda e: e.get("e") == "pair_code", 5, t0)["uri"]
         ph.stdin.write(json.dumps({"do": "join_uri", "uri": u.split("&a=")[0] + "&a=10.0.2.2:47631"}) + "\n"); ph.stdin.flush()
         on = h.got(lambda e: e.get("e") == "online", 20, t0)
@@ -679,7 +679,8 @@ def debugging():
     h.tell({"k": "adb_setup"}); time.sleep(1); check("the phone gets an invitation to the steps", "debugging way" in adb("dumpsys notification --noredact | grep 'android.title'"))
     adb("settings put global development_settings_enabled 1; settings put global adb_wifi_enabled 1"); time.sleep(3); shot("42-allow-this-network")
     tap("Always allow", 4); tap("^Allow$", 4); time.sleep(2)
-    adb(f"am start -n {PKG}/.MainActivity"); time.sleep(2); shot("43-steps"); tap("Open developer options", 10); time.sleep(3)
+    adb(f"am start -n {PKG}/.MainActivity"); time.sleep(2); shot("43-steps"); there = tap("Open developer options", 20); time.sleep(4)
+    print("    the button:", there, "| in front:", adb("dumpsys activity activities | grep -m1 -E 'topResumedActivity|ResumedActivity'"), "|", [n.get("text") for n in ui().iter() if n.get("text")][:12])
     if "adb_wifi_enabled=1" not in adb("settings list global | grep adb_wifi"): print("    wireless debugging won't stay on:", adb("settings get global adb_wifi_enabled"))
     for _ in range(14):
         if (p := find("^Wireless debugging$")): break

@@ -3,7 +3,7 @@ import json, pathlib, subprocess
 seen, texts, none = {}, {}, []
 for target in ("x86_64-pc-windows-msvc", "aarch64-linux-android"):
     m = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--filter-platform", target]))
-    keep, todo = set(), [p["id"] for p in m["packages"] if p["name"] == ("yeet-desktop" if "windows" in target else "yeet-jni")]
+    keep, todo = set(), [p["id"] for p in m["packages"] if p["name"] in (("yeet-desktop", "yeet-calls") if "windows" in target else ("yeet-jni",))]
     nodes = {n["id"]: n for n in m["resolve"]["nodes"]}
     while todo:
         i = todo.pop()

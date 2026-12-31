@@ -34,6 +34,8 @@ h1{font-size:clamp(34px,6.600vw,68px);overflow-wrap:anywhere}
 h2{font-size:clamp(28px,4.600vw,48px)}
 #tip{background:var(--court);padding:4px 10px;margin-top:6px;max-width:44ch;font-size:13px;line-height:1.4;text-align:center}
 #phone-line{background:var(--court);padding:2px 10px;font-weight:500;margin-top:2px}
+#call-line{background:var(--court);padding:2px 10px;font-weight:500;margin-top:2px}
+#call{padding-top:10%}
 .row{display:flex;gap:10px;margin-top:14px}
 .solid,.paint{border-radius:4px;padding:9px 16px;font-weight:650;white-space:nowrap}
 .solid{background:var(--paint);color:#143359}
@@ -66,7 +68,7 @@ button:disabled{opacity:.5;cursor:default}
 
 /* the panel */
 aside{width:clamp(320px,38vw,400px);display:flex;flex-direction:column;min-height:0}
-nav{display:flex;gap:20px;padding:20px 22px 12px;border-bottom:1px solid var(--rule)}
+nav{display:flex;gap:17px;padding:20px 22px 12px;border-bottom:1px solid var(--rule)}
 nav button{color:var(--soft);font-weight:600;padding:2px 0}
 nav button:hover{color:var(--ink)}
 nav [aria-pressed=true]{color:var(--ink);box-shadow:0 2px 0 var(--ink)}
@@ -96,5 +98,14 @@ label.opt input{width:18px;height:18px;accent-color:var(--court);margin-top:2px}
 .block{padding:14px 22px;border-bottom:1px solid var(--rule)}
 .block small{display:block;color:var(--soft);font-size:13px;overflow-wrap:anywhere}
 .block .acts{margin-top:6px}
+.find{padding:14px 22px 4px}.find input{width:100%}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:10px 14px;align-items:start}
+.grid button{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 4px;border-radius:4px;font-size:12px;line-height:1.25;text-align:center;overflow-wrap:anywhere}
+.grid button:hover{background:var(--rule)}
+.grid img,.grid i{width:36px;height:36px;border-radius:8px}.grid i{background:var(--rule)}
+.grid .on{box-shadow:inset 0 -3px 0 var(--court)}
+.block .solid{background:var(--court);color:#f4f7ef;margin-top:10px}.block .solid:hover{background:#1c4b86}
+.block ol{padding-left:18px;margin:6px 0;color:var(--soft);font-size:13px}
+.sub{padding-left:22px}
 footer{padding:12px 22px;border-top:1px solid var(--rule);color:var(--soft);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:44px}
 #oops{position:fixed;left:24px;bottom:20px;background:#16241d;color:#f4f7ef;padding:10px 16px;border-radius:4px;max-width:420px;z-index:5}

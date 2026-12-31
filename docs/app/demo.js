@@ -13,7 +13,8 @@
       { key: "c", pkg: "c", app: "Calendar", when: now - 27e5, title: "Dentist", text: "Tomorrow, 9:30" },
     ],
     transfers: [{ id: 1, name: "timetable.pdf", files: 1, total: 412e3, bytes: 412e3, ms: 0, rate: 0, state: "done", sending: true, paths: [] }],
-    settings: { clipboard: true, popups: true, startup: true, direct: true, folder: "Downloads\\Yeet", muted: [] },
+    calls: [], can_call: true, hands_able: true, hands: "", hands_names: [], here: false, screen: true, windows: [], opening: null, need: null, fetching: false,
+    settings: { clipboard: true, popups: true, startup: true, direct: true, calls: true, call_sound: false, dark: true, screen_hot: false, debug: false, folder: "Downloads\\Yeet", muted: [] },
   };
   const tell = (e, payload) => (heard[e] || []).forEach((f) => f({ payload }));
   const state = () => tell("state", S);

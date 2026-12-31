@@ -66,6 +66,8 @@
       <tr><th scope="row">Notifications</th><td>Read, dismiss and answer them from the laptop. Login codes get a Copy button, unless Android hides the code, which version 15 and later can do.</td><td><span class="lie" style="--at:50%" aria-hidden="true"></span>Passes its tests on simulated phones. Not confirmed on a physical one.</td></tr>
       <tr><th scope="row">Screenshots</th><td>Take one on either side and paste it on the other.</td><td><span class="lie" style="--at:50%" aria-hidden="true"></span>Passes on simulated phones. On a physical one they didn’t arrive at first, and the fix isn’t confirmed.</td></tr>
       <tr><th scope="row">Files</th><td>Files and folders over a USB cable or your Wi-Fi, carrying on where they stopped if the link drops.</td><td><span class="lie" style="--at:27%" aria-hidden="true"></span>The roughest part. Phone to laptop isn’t working on the phone it’s being built with, and big files the other way have stalled. Keep your originals.</td></tr>
+      <tr><th scope="row">Phone apps</th><td>Pick an app on the phone and use it in a window on the laptop, with the mouse and keyboard, while the phone goes dark. Android asks you each time, and the phone has to stay unlocked.</td><td><span class="lie" style="--at:50%" aria-hidden="true"></span>Passes on simulated phones. Not tried on a physical one.</td></tr>
+      <tr><th scope="row">Calls</th><td>See who’s calling, answer and hang up from the laptop. On Windows 11 the sound can come out there too, over Bluetooth.</td><td><span class="lie" style="--at:42%" aria-hidden="true"></span>Answering and hanging up pass on simulated phones. No call’s sound has gone through a laptop yet.</td></tr>
     </tbody>
   </table>
 </section>
@@ -77,6 +79,8 @@
       <div><dt>What you copy</dt><dd>Text and pictures on both devices. Copies that an app marks as private, like passwords, stay where they are. You can change that on the phone.</dd></div>
       <div><dt>Your notifications</dt><dd>The app’s name and icon, the title and the text, once you allow it on the phone. You can mute an app from the laptop.</dd></div>
       <div><dt>What you press, only if you switch it on</dt><dd>Android lets only the open app read the clipboard. To notice a copy without a tap, Yeet can use an accessibility service, which tells it what you press, the text box you’re in and which app is open. It keeps none of that and sends none of it. Skip it and you send the clipboard with one tap.</dd></div>
+      <div><dt>An app you show on the laptop</dt><dd>Only while you show it, and Android asks you each time. To turn your mouse and keys into taps, Yeet uses a second accessibility service that can’t read the screen. You switch that on yourself.</dd></div>
+      <div><dt>Who’s calling</dt><dd>The name or number, once you allow it on the phone. Yeet can then answer and hang up too. It doesn’t read your call history.</dd></div>
       <div><dt>Your photo list</dt><dd>To spot a new screenshot, Yeet needs access to all photos. It sends screenshots, and any files you pick yourself.</dd></div>
       <div><dt>Where it goes</dt><dd>To the device you paired, encrypted, over your own network or the cable. The app has no account, no ads and no tracking. A link you share to Yeet opens in the laptop’s browser, and other apps on the phone can use that door too. This page sets no cookies and loads nothing from anyone else.</dd></div>
     </dl>

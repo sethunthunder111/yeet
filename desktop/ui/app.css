@@ -99,7 +99,7 @@ label.opt input{width:18px;height:18px;accent-color:var(--court);margin-top:2px}
 .block small{display:block;color:var(--soft);font-size:13px;overflow-wrap:anywhere}
 .block .acts{margin-top:6px}
 .find{padding:14px 22px 4px}.find input{width:100%}
-.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:10px 14px}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:10px 14px;align-items:start}
 .grid button{display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 4px;border-radius:4px;font-size:12px;line-height:1.25;text-align:center;overflow-wrap:anywhere}
 .grid button:hover{background:var(--rule)}
 .grid img,.grid i{width:36px;height:36px;border-radius:8px}.grid i{background:var(--rule)}
